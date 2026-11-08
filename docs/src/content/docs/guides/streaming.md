@@ -51,7 +51,7 @@ const model = withGuardrails({
 - Running quality assessments
 - Schema validation
 
-**Trade-off**: User sees entire response before validation
+**Trade-off**: Your user sees nothing until the full response has been checked
 
 ### Progressive Mode
 
@@ -62,7 +62,16 @@ const model = withGuardrails({
   model: openai('gpt-4o'),
   outputGuardrails: [toxicityFilter()],
   streamMode: 'progressive', // Check during streaming
+  stopOnGuardrailViolation: 1, // Block text on the first violation
 });
+```
+
+You need `stopOnGuardrailViolation` to block text in this mode. Set a count, a function, or `true`, which stops at two violations or one critical violation.
+
+```ts
+// Decide from the violations so far
+const stopOnGuardrailViolation = (violations: Array<{ chunkIndex: number }>) =>
+  violations.length > 2;
 ```
 
 **Best for:**
@@ -72,7 +81,13 @@ const model = withGuardrails({
 - Saving costs (terminate bad generations early)
 - Immediate feedback
 
-**Trade-off**: Some guardrails may not work with partial content
+**Trade-off**: Guardrails judge partial text, and `retry` and text rewrites need buffer mode
+
+### Tool calls
+
+Both modes hold a tool call's arguments until your guardrails have checked the finished call. A blocked call does not run, unless you set both `replaceOnBlocked` and `throwOnBlocked` to `false`. In progressive mode, any violation found when a tool call arrives blocks right away, whatever `stopOnGuardrailViolation` says.
+
+Custom guardrails find the calls in `result.content`, as parts with `type: 'tool-call'`.
 
 ## Handling Blocked Streams
 
@@ -129,7 +144,9 @@ const model = withGuardrails({
         ...lastParams.prompt,
         {
           role: 'user',
-          content: 'Please provide a more detailed response.',
+          content: [
+            { type: 'text', text: 'Please provide a more detailed response.' },
+          ],
         },
       ],
     }),
@@ -161,19 +178,23 @@ const result = await streamText({
 // Stops streaming early when a guardrail violation is detected
 ```
 
+Raise `checkInterval` to check less often. The transform holds text until the next check and checks the rest when the text block ends. For cost control, `createTokenAwareGuardrailTransform` does the same by token count.
+
+These transforms check text. Wrap the model with `withGuardrails` to check tool calls before they run.
+
 ### Progressive Mode with Accumulated Text
 
 In progressive mode, guardrails automatically receive the accumulated text as chunks arrive. This allows guardrails to make decisions based on the full text seen so far:
 
 ```ts
-import { defineOutputGuardrail } from 'ai-sdk-guardrails';
+import { defineOutputGuardrail, extractContent } from 'ai-sdk-guardrails';
 
 const streamingAwareGuardrail = defineOutputGuardrail({
   name: 'streaming-check',
   execute: async ({ result }, accumulatedText) => {
     // In progressive mode, accumulatedText contains all text seen so far
-    // In buffer mode, accumulatedText is undefined
-    const text = accumulatedText ?? result.text ?? '';
+    // In buffer mode it is the full text; without streaming it is undefined
+    const text = accumulatedText ?? extractContent(result).text;
 
     // Check the accumulated text for violations
     if (text.includes('forbidden')) {
@@ -189,7 +210,7 @@ const streamingAwareGuardrail = defineOutputGuardrail({
 });
 ```
 
-The `accumulatedText` parameter is automatically provided by the middleware when using progressive streaming mode.
+The middleware passes `accumulatedText` for streamed responses.
 
 ## Monitoring Stream Violations
 
@@ -220,9 +241,9 @@ const model = withGuardrails({
   model: openai('gpt-4o'),
   outputGuardrails: [minLengthRequirement(100)],
   replaceOnBlocked: true,
-  onOutputBlocked: async (summary, params, result) => {
+  onOutputBlocked: (summary, params, result) => {
     // Log to monitoring
-    await logToMonitoring({ summary, params, result, timestamp: Date.now() });
+    logger.warn('guardrail.output_blocked', { summary, params, result });
   },
 });
 ```
@@ -232,8 +253,9 @@ const model = withGuardrails({
 ```ts
 const model = withGuardrails({
   model: openai('gpt-4o'),
-  outputGuardrails: [minLengthRequirement(100)],
+  outputGuardrails: [toxicityFilter()],
   streamMode: 'progressive',
+  stopOnGuardrailViolation: 1,
   executionOptions: { timeout: 30000 }, // 30 second timeout
 });
 ```

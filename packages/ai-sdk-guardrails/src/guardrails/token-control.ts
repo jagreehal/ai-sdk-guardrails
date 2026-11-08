@@ -1,25 +1,21 @@
-import type {
-  OutputGuardrail,
-  GuardrailExecutionSummary,
-  OutputGuardrailContext,
-  AIResult,
-} from '../types';
-import { executeOutputGuardrails } from '../guardrails';
+import type { StreamTextTransform, TextStreamPart, ToolSet } from 'ai';
+import type { OutputGuardrail, GuardrailExecutionSummary } from '../types';
+import { createCheckedTextTransform } from './checked-text-transform';
+import { guardrailStopParts } from './stream-transform';
 
 /**
- * Simple token estimation function
- * Uses a rough heuristic: ~4 characters per token for English text
- *
- * For production use, consider using a proper tokenizer like:
- * - @anthropic-ai/tokenizer for Claude models
- * - gpt-tokenizer for OpenAI models
- * - Or pass a custom tokenizer function
+ * Estimate a token count at roughly 4 characters per token (English text).
+ * Pass a model-specific `tokenizer` to the transforms for exact counts.
  */
 export function estimateTokenCount(text: string): number {
-  if (!text) return 0;
+  if (!text) {
+    return 0;
+  }
+
   // Rough estimate: ~4 chars per token + word boundaries
   const charCount = text.length;
   const wordCount = text.split(/\s+/).filter((w) => w.length > 0).length;
+
   return Math.ceil(charCount / 4 + wordCount / 2);
 }
 
@@ -70,17 +66,9 @@ export interface TokenBudgetOptions {
  * });
  * ```
  */
-export function createTokenBudgetTransform<
-  TOOLS extends Record<string, unknown>,
->(
+export function createTokenBudgetTransform<TOOLS extends ToolSet = ToolSet>(
   options: TokenBudgetOptions,
-): (transformOptions: {
-  tools: TOOLS;
-  stopStream: () => void;
-}) => TransformStream<
-  { type: string; id?: string; text?: string; delta?: string },
-  { type: string; id?: string; text?: string; delta?: string; error?: unknown }
-> {
+): StreamTextTransform<TOOLS> {
   const {
     maxTokens,
     tokenizer = estimateTokenCount,
@@ -92,19 +80,17 @@ export function createTokenBudgetTransform<
     let tokenCount = 0;
     let stopped = false;
 
-    return new TransformStream({
+    return new TransformStream<TextStreamPart<TOOLS>, TextStreamPart<TOOLS>>({
       transform(chunk, controller) {
         if (stopped) {
           return;
         }
 
-        // Extract text from chunk
         if (chunk.type === 'text-delta') {
-          const text = chunk.text || chunk.delta || '';
+          const text = chunk.text;
           accumulatedText += text;
           tokenCount = tokenizer(accumulatedText);
 
-          // Check budget
           if (tokenCount > maxTokens) {
             stopped = true;
             onBudgetExceeded?.({ consumed: tokenCount, budget: maxTokens });
@@ -115,6 +101,11 @@ export function createTokenBudgetTransform<
             });
 
             stopStream();
+
+            for (const part of guardrailStopParts<TOOLS>(chunk.id)) {
+              controller.enqueue(part);
+            }
+
             return;
           }
         }
@@ -209,147 +200,43 @@ export interface TokenAwareGuardrailOptions {
  * ```typescript
  * experimental_transform: [
  *   createTokenBudgetTransform({ maxTokens: 2000 }),
- *   createTokenAwareGuardrailTransform([piiDetector()], {
+ *   createTokenAwareGuardrailTransform([sensitiveDataFilter()], {
  *     checkEveryTokens: 100,
  *   }),
  * ]
  * ```
  */
 export function createTokenAwareGuardrailTransform<
-  TOOLS extends Record<string, unknown>,
+  TOOLS extends ToolSet = ToolSet,
 >(
-  guardrails: OutputGuardrail[],
+  guardrails: Array<OutputGuardrail>,
   options: TokenAwareGuardrailOptions = {},
-): (transformOptions: {
-  tools: TOOLS;
-  stopStream: () => void;
-}) => TransformStream<
-  { type: string; id?: string; text?: string; delta?: string },
-  { type: string; id?: string; text?: string; delta?: string; error?: unknown }
-> {
+): StreamTextTransform<TOOLS> {
   const {
     checkEveryTokens = 10,
     maxTokens,
-    stopOnSeverity = 'critical',
-    stopCondition,
-    onViolation,
     tokenizer = estimateTokenCount,
-    timeout = 5000,
-    parallel = true,
   } = options;
 
-  const severityOrder = { low: 1, medium: 2, high: 3, critical: 4 };
-  const minLevel = severityOrder[stopOnSeverity];
-
   return ({ stopStream }) => {
-    let accumulatedText = '';
-    let tokenCount = 0;
     let lastCheckTokens = 0;
-    let stopped = false;
 
-    return new TransformStream({
-      async transform(chunk, controller) {
-        if (stopped) {
-          return;
+    return createCheckedTextTransform<TOOLS>(guardrails, options, {
+      stopStream,
+      gate: (text) => {
+        const tokens = tokenizer(text);
+
+        if (maxTokens !== undefined && tokens > maxTokens) {
+          return { error: `Token limit exceeded: ${tokens} > ${maxTokens}` };
         }
 
-        // Pass through non-text chunks
-        if (chunk.type !== 'text-delta') {
-          controller.enqueue(chunk);
-          return;
+        const due = tokens - lastCheckTokens >= checkEveryTokens;
+
+        if (due) {
+          lastCheckTokens = tokens;
         }
 
-        // Extract text and update token count
-        const text = chunk.text || chunk.delta || '';
-        accumulatedText += text;
-        tokenCount = tokenizer(accumulatedText);
-
-        // Check max tokens if configured
-        if (typeof maxTokens === 'number' && tokenCount > maxTokens) {
-          stopped = true;
-          controller.enqueue({
-            type: 'error',
-            error: `Token limit exceeded: ${tokenCount} > ${maxTokens}`,
-          });
-          stopStream();
-          return;
-        }
-
-        // Check guardrails at intervals
-        const tokensSinceLastCheck = tokenCount - lastCheckTokens;
-        if (tokensSinceLastCheck < checkEveryTokens) {
-          controller.enqueue(chunk);
-          return;
-        }
-
-        lastCheckTokens = tokenCount;
-
-        try {
-          // Execute guardrails
-          const mockResult = {
-            text: accumulatedText,
-            content: [],
-            finishReason: 'stop',
-            usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-          } as unknown as AIResult;
-
-          const context: OutputGuardrailContext = {
-            input: {
-              prompt: '',
-              messages: [],
-              system: '',
-            },
-            result: mockResult,
-          };
-
-          const results = await executeOutputGuardrails(guardrails, context, {
-            parallel,
-            timeout,
-            continueOnFailure: true,
-            logLevel: 'none',
-          });
-
-          const summary: GuardrailExecutionSummary = {
-            allResults: results,
-            blockedResults: results.filter((r) => r.tripwireTriggered),
-            totalExecutionTime: 0,
-            guardrailsExecuted: results.length,
-            stats: {
-              passed: results.filter((r) => !r.tripwireTriggered).length,
-              blocked: results.filter((r) => r.tripwireTriggered).length,
-              failed: 0,
-              averageExecutionTime: 0,
-            },
-          };
-
-          // Determine if we should stop
-          const shouldStop = stopCondition
-            ? stopCondition(summary)
-            : summary.blockedResults.some((result) => {
-                const resultSeverity = result.severity ?? 'medium';
-                return severityOrder[resultSeverity] >= minLevel;
-              });
-
-          if (shouldStop) {
-            stopped = true;
-            onViolation?.(summary);
-
-            controller.enqueue({
-              type: 'error',
-              error: `Guardrail violation: ${summary.blockedResults.map((r) => r.message).join(', ')}`,
-            });
-
-            stopStream();
-            return;
-          }
-
-          // No violation, pass through
-          controller.enqueue(chunk);
-        } catch (error) {
-          // On error, pass through but log
-          console.error('Token-aware guardrail error:', error);
-          controller.enqueue(chunk);
-        }
+        return { due };
       },
     });
   };

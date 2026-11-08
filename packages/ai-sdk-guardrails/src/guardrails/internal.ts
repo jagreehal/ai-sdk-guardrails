@@ -3,18 +3,17 @@
  *
  * This module holds the performance-sensitive machinery shared by the public
  * authoring API ({@link ../guardrails}) and the V4 middleware factories
- * ({@link ./middleware-factories}): context normalization + caching, the pooled
- * timeout runner, batch execution, the execution-summary builder, and the
- * `executeInput/OutputGuardrails` engine. It deliberately depends on nothing in
+ * ({@link ./middleware-factories}): context normalization + caching, the
+ * execution-summary builder, and the `executeInput/OutputGuardrails` engine. It deliberately depends on nothing in
  * `../guardrails`, so the public barrel can re-export from here without a cycle.
  */
 
+import { z } from 'zod';
+import { extractTextFromContent, toConversation } from './message-text';
+import { rewriteMessages } from './rewrite-messages';
 import { traceGuardrails } from './otel';
 import { GuardrailTimeoutError } from '../errors';
-import {
-  executeInputGuardrailsWithEnhancedRuntime,
-  executeOutputGuardrailsWithEnhancedRuntime,
-} from '../adapters/parallel-runtime-adapter';
+import { withTimeout } from '../timeout';
 import type {
   InputGuardrail,
   OutputGuardrail,
@@ -27,93 +26,56 @@ import type {
   Logger,
 } from '../types';
 
-// Performance optimization: conditional metadata tracking
-// Only track detailed metrics in development or when explicitly enabled
+import type { GuardrailMetadata } from '../enhanced-types';
+
+/** Detailed timing metadata is tracked only in development or when explicitly enabled. */
 export const ENABLE_PERFORMANCE_TRACKING =
   process.env.NODE_ENV === 'development' ||
   process.env.GUARDRAILS_PERFORMANCE_TRACKING === 'true';
 
-// Enhanced runtime integration for 10x performance improvement
-const USE_ENHANCED_RUNTIME =
-  process.env.GUARDRAILS_USE_ENHANCED_RUNTIME !== 'false' &&
-  process.env.NODE_ENV !== 'test'; // Disable in tests for compatibility
+/** Metadata type of a result whose guardrail declares none. */
+type DefaultMetadata = NonNullable<GuardrailResult['metadata']>;
 
 type LogLevel = 'none' | 'error' | 'warn' | 'info' | 'debug';
 
-type MessageContent = Array<{ type: string; text?: string }>;
-
-function extractTextFromContent(content: MessageContent): string {
-  return content
-    .filter((part) => part.type === 'text')
-    .map((part) => part.text || '')
-    .join('');
-}
-
-// Context caching for performance optimization
-// WeakMap automatically garbage collects when params objects are no longer referenced
 const normalizedContextCache = new WeakMap<
   LanguageModelV4CallOptions,
   NormalizedGuardrailContext
 >();
 
-// Timeout controller pooling for performance optimization
-class TimeoutControllerPool {
-  private static controllers: AbortController[] = [];
-  private static readonly MAX_POOL_SIZE = 20;
-
-  static acquire(): AbortController {
-    const controller = this.controllers.pop();
-    if (controller && !controller.signal.aborted) {
-      return controller;
-    }
-    return new AbortController();
-  }
-
-  static release(controller: AbortController): void {
-    // Only pool non-aborted controllers and respect max pool size
-    if (
-      !controller.signal.aborted &&
-      this.controllers.length < this.MAX_POOL_SIZE
-    ) {
-      this.controllers.push(controller);
-    }
-  }
-
-  static clear(): void {
-    this.controllers = [];
-  }
-}
-
-/**
- * Builds the canonical "guardrail failed" result. Centralizes the shape that was
- * previously hand-copied at every catch site so the error contract stays in one
- * place (and so the unavoidable `metadata` cast lives in exactly one location).
- */
-export function guardrailErrorResult<M extends Record<string, unknown>>(
+/** Builds the canonical "guardrail failed" result used at every catch site. */
+export function guardrailErrorResult<M extends GuardrailMetadata>(
   guardrailName: string,
-  error: unknown,
+  cause: unknown,
   extra?: {
     message?: string;
     metadata?: M;
     infoError?: string;
-    context?: Record<string, unknown>;
+    context?: GuardrailResult<M>['context'];
   },
 ): GuardrailResult<M> {
-  const errMsg = error instanceof Error ? error.message : String(error);
+  const errMsg = cause instanceof Error ? cause.message : String(cause);
+  const failureMetadata: DefaultMetadata = { error: errMsg };
+
   const result: GuardrailResult<M> = {
     tripwireTriggered: true,
+    executionFailed: true,
     message: extra?.message ?? `Guardrail execution failed: ${errMsg}`,
     severity: 'critical',
-    metadata: (extra?.metadata ?? { error: errMsg }) as unknown as M,
+    // SAFETY: M describes a guardrail's success metadata. Failure results always
+    // carry `{ error }` instead, and consumers detect them via `info.executionFailed`.
+    metadata: extra?.metadata ?? (failureMetadata as M),
     info: {
       guardrailName,
       executionFailed: true,
       error: extra?.infoError ?? errMsg,
     },
   };
+
   if (extra?.context) {
     result.context = extra.context;
   }
+
   return result;
 }
 
@@ -125,7 +87,7 @@ const PRIORITY_ORDER = { critical: 4, high: 3, medium: 2, low: 1 } as const;
  */
 function prepareGuardrails<
   G extends { enabled?: boolean; priority?: keyof typeof PRIORITY_ORDER },
->(guardrails: G[]): G[] {
+>(guardrails: Array<G>): Array<G> {
   return guardrails
     .filter((g) => g.enabled !== false)
     .toSorted(
@@ -135,24 +97,20 @@ function prepareGuardrails<
     );
 }
 
-/**
- * Creates context metadata conditionally based on performance tracking settings
- */
+/** Builds result context; timing fields are included only when performance tracking is on. */
 export function createConditionalContext(
   guardrailName: string,
   guardrailVersion?: string,
   executionTimeMs?: number,
-  existingContext?: Record<string, unknown>,
-): Record<string, unknown> {
+  existingContext?: GuardrailResult['context'],
+): NonNullable<GuardrailResult['context']> {
   if (!ENABLE_PERFORMANCE_TRACKING) {
-    // In production, only include essential info
     return {
       guardrailName,
       ...existingContext,
     };
   }
 
-  // In development, include full metrics
   return {
     guardrailName,
     guardrailVersion,
@@ -163,9 +121,10 @@ export function createConditionalContext(
 }
 
 /**
- * Checks if streaming should stop based on guardrail violation patterns
+ * Decides whether streaming should stop. `true` stops after two violations or
+ * any critical one, a number stops after that many, a function decides itself.
  */
-export function checkStreamStopCondition<M extends Record<string, unknown>>(
+export function checkStreamStopCondition<M extends GuardrailMetadata>(
   stopConfig:
     | boolean
     | number
@@ -180,133 +139,108 @@ export function checkStreamStopCondition<M extends Record<string, unknown>>(
     summary: GuardrailExecutionSummary<M>;
   }>,
 ): boolean {
-  // Default behavior: stop on 2 violations or any critical
   if (stopConfig === true) {
     const criticalViolations = violations.filter((v) =>
       v.summary.blockedResults.some(
         (r) => (r.severity ?? 'medium') === 'critical',
       ),
     );
+
     return violations.length >= 2 || criticalViolations.length > 0;
   }
 
-  // Number threshold: stop after N violations
-  if (typeof stopConfig === 'number') {
-    return violations.length >= stopConfig;
+  if (stopConfig === false) {
+    return false;
   }
 
-  // Custom function: user-defined logic
-  if (typeof stopConfig === 'function') {
+  if (stopConfig instanceof Function) {
     return stopConfig(violations);
   }
 
-  return false;
+  return violations.length >= stopConfig;
 }
 
-/**
- * Optimized timeout execution using pooled controllers
- */
-async function executeWithOptimizedTimeout<T>(
-  execution: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number,
-  errorMessage: string,
-): Promise<T> {
-  const controller = TimeoutControllerPool.acquire();
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+type LogOptions = Required<Pick<ExecuteOptions, 'logLevel' | 'logger'>>;
 
-  try {
-    const timeoutPromise: Promise<never> = new Promise((_, reject) => {
-      timeoutId = setTimeout(() => {
-        controller.abort();
-        reject(new Error(errorMessage));
-      }, timeoutMs);
-    });
+/** Reports a failed or triggered guardrail at the configured level. */
+function logResult<M extends GuardrailMetadata>(
+  stage: 'Input' | 'Output',
+  result: GuardrailResult<M>,
+  { logLevel, logger }: LogOptions,
+): void {
+  if (logLevel === 'none' || !result.tripwireTriggered) {
+    return;
+  }
 
-    const result = await Promise.race([
-      execution(controller.signal),
-      timeoutPromise,
-    ]);
+  const name = result.context?.guardrailName ?? result.info?.guardrailName;
+  const failed = result.executionFailed ?? result.info?.executionFailed;
 
-    return result;
-  } finally {
-    if (timeoutId) {
-      clearTimeout(timeoutId);
-    }
-    TimeoutControllerPool.release(controller);
+  if (failed === true) {
+    logger.error(`${stage} guardrail "${name}" failed: ${result.message}`);
+  } else if (logLevel !== 'error') {
+    logger.warn(`${stage} guardrail "${name}" triggered: ${result.message}`);
   }
 }
 
 /**
- * Wraps a per-guardrail invocation in a pooled timeout, translating a timeout
- * into a {@link GuardrailTimeoutError}. The caller supplies how to call the
- * guardrail (input vs output have different `execute` signatures).
+ * Runs guardrails and turns a throw or a timeout into a blocking result. In
+ * sequence, `continueOnFailure: false` stops at the first tripwire.
  */
-function makeInvokeWithTimeout<
-  M extends Record<string, unknown>,
-  G extends { name: string },
+async function runGuardrails<
+  M extends GuardrailMetadata,
+  G extends { name: string; version?: string },
 >(
-  invoke: (guardrail: G, signal: AbortSignal) => Promise<GuardrailResult<M>>,
-  timeoutMs: number,
-): (guardrail: G) => Promise<GuardrailResult<M>> {
-  return (guardrail) =>
-    executeWithOptimizedTimeout(
-      (signal) => invoke(guardrail, signal),
-      timeoutMs,
-      `Guardrail ${guardrail.name} timed out after ${timeoutMs}ms`,
-    ).catch((error) => {
-      if (error.message.includes('timed out')) {
-        throw new GuardrailTimeoutError(guardrail.name, timeoutMs);
-      }
-      throw error;
-    });
-}
+  guardrails: Array<G>,
+  invoke: (
+    guardrail: G,
+    signal: AbortSignal,
+  ) => Promise<GuardrailResult<M>> | GuardrailResult<M>,
+  options: ExecuteOptions,
+): Promise<Array<GuardrailResult<M>>> {
+  const {
+    parallel = true,
+    timeout = 30_000,
+    continueOnFailure = true,
+    signal: caller,
+  } = options;
 
-/**
- * Sequential execution path shared by both engines: run guardrails in priority
- * order, stop early on a tripwire when `continueOnFailure` is false.
- */
-async function executeSequential<
-  M extends Record<string, unknown>,
-  G extends { name: string },
->(
-  guardrails: G[],
-  invokeWithTimeout: (guardrail: G) => Promise<GuardrailResult<M>>,
-  opts: {
-    continueOnFailure: boolean;
-    logLevel: LogLevel;
-    logger: Logger;
-    label: string;
-  },
-): Promise<GuardrailResult<M>[]> {
-  const { continueOnFailure, logLevel, logger, label } = opts;
-  const results: GuardrailResult<M>[] = [];
+  const run = async (guardrail: G): Promise<GuardrailResult<M>> => {
+    const { name, version } = guardrail;
+    const startedAt = Date.now();
+
+    const result = await withTimeout(
+      async (signal) => invoke(guardrail, signal),
+      {
+        timeoutMs: timeout,
+        signal: caller,
+        timeoutError: () => new GuardrailTimeoutError(name, timeout),
+      },
+    ).catch((error: unknown) => guardrailErrorResult<M>(name, error));
+
+    return {
+      ...result,
+      context: {
+        guardrailName: name,
+        guardrailVersion: version,
+        executedAt: new Date(),
+        executionTimeMs: Date.now() - startedAt,
+        ...result.context,
+      },
+    };
+  };
+
+  if (parallel) {
+    return Promise.all(guardrails.map(async (guardrail) => run(guardrail)));
+  }
+
+  const results: Array<GuardrailResult<M>> = [];
 
   for (const guardrail of guardrails) {
-    try {
-      const result = await invokeWithTimeout(guardrail);
-      results.push(result);
+    const result = await run(guardrail);
+    results.push(result);
 
-      if (result.tripwireTriggered) {
-        if (logLevel !== 'none') {
-          logger.warn(
-            `${label} guardrail "${guardrail.name}" triggered: ${result.message}`,
-          );
-        }
-        if (!continueOnFailure) {
-          break;
-        }
-      }
-    } catch (error) {
-      if (logLevel !== 'none') {
-        logger.error(
-          `Error executing ${label.toLowerCase()} guardrail "${guardrail.name}":`,
-          error,
-        );
-      }
-      results.push(guardrailErrorResult<M>(guardrail.name, error));
-      if (!continueOnFailure) {
-        break;
-      }
+    if (result.tripwireTriggered && !continueOnFailure) {
+      break;
     }
   }
 
@@ -314,148 +248,39 @@ async function executeSequential<
 }
 
 /**
- * Parallel fallback that gives each guardrail its own timeout. Used by the
- * output engine; the input engine uses the shared-timeout batch path below.
- */
-async function executeParallelPerGuardrail<
-  M extends Record<string, unknown>,
-  G extends { name: string },
->(
-  guardrails: G[],
-  invokeWithTimeout: (guardrail: G) => Promise<GuardrailResult<M>>,
-  label: string,
-  logLevel: LogLevel,
-  logger: Logger,
-): Promise<GuardrailResult<M>[]> {
-  return Promise.all(
-    guardrails.map(async (guardrail) => {
-      try {
-        const result = await invokeWithTimeout(guardrail);
-        if (result.tripwireTriggered && logLevel !== 'none') {
-          logger.warn(
-            `${label} guardrail "${guardrail.name}" triggered: ${result.message}`,
-          );
-        }
-        return result;
-      } catch (error) {
-        if (logLevel !== 'none') {
-          logger.error(
-            `Error executing ${label.toLowerCase()} guardrail "${guardrail.name}":`,
-            error,
-          );
-        }
-        return guardrailErrorResult<M>(guardrail.name, error);
-      }
-    }),
-  );
-}
-
-/**
- * Batch execute input guardrails under a single shared timeout. Preserves the
- * input engine's semantics: one timeout covers the whole batch, and a batch
- * timeout maps every guardrail to a uniform timeout result.
- */
-async function executeBatchInputGuardrails<M extends Record<string, unknown>>(
-  guardrails: InputGuardrail<M>[],
-  normalizedContext: NormalizedGuardrailContext,
-  timeoutMs: number,
-  logLevel: LogLevel,
-  logger: Logger,
-): Promise<GuardrailResult<M>[]> {
-  if (guardrails.length === 0) return [];
-
-  return executeWithOptimizedTimeout(
-    async (signal) => {
-      const results = await Promise.allSettled(
-        guardrails.map(async (guardrail) => {
-          try {
-            return await guardrail.execute(normalizedContext, { signal });
-          } catch (error) {
-            if (logLevel !== 'none') {
-              logger.error(
-                `Error executing input guardrail "${guardrail.name}":`,
-                error,
-              );
-            }
-            return guardrailErrorResult<M>(guardrail.name, error);
-          }
-        }),
-      );
-
-      return results.map((result, index) => {
-        const guardrail = guardrails[index]!;
-        if (result.status === 'fulfilled') {
-          const guardResult = result.value;
-          if (guardResult.tripwireTriggered && logLevel !== 'none') {
-            logger.warn(
-              `Input guardrail "${guardrail.name}" triggered: ${guardResult.message}`,
-            );
-          }
-          return guardResult;
-        }
-        if (logLevel !== 'none') {
-          logger.error(
-            `Input guardrail "${guardrail.name}" failed:`,
-            result.reason,
-          );
-        }
-        return guardrailErrorResult<M>(guardrail.name, result.reason);
-      });
-    },
-    timeoutMs,
-    `Batch guardrail execution timed out after ${timeoutMs}ms`,
-  ).catch((error) => {
-    if (error.message.includes('timed out')) {
-      // Create timeout errors for all guardrails
-      return guardrails.map((guardrail) =>
-        guardrailErrorResult<M>(guardrail.name, error, {
-          message: `Guardrail timed out after ${timeoutMs}ms`,
-          metadata: { timeout: true } as unknown as M,
-          infoError: 'Timeout',
-        }),
-      );
-    }
-    throw error;
-  });
-}
-
-/**
- * Normalizes AI SDK parameters into a consistent guardrail context
- * This improves type safety and reduces coupling to specific AI SDK parameter types
- * Uses caching to avoid redundant processing of the same parameters
+ * Normalizes AI SDK call options into a guardrail context. Results are cached
+ * per params object.
  */
 export function normalizeGuardrailContext(
   params: LanguageModelV4CallOptions,
 ): NormalizedGuardrailContext {
-  // Check cache first for performance optimization
   const cached = normalizedContextCache.get(params);
+
   if (cached) {
     return cached;
   }
 
   const promptMessages = Array.isArray(params.prompt) ? params.prompt : [];
   const systemMessage = promptMessages.find((msg) => msg.role === 'system');
+
   // In the LanguageModel prompt format a system message carries a plain
   // string; only user/assistant/tool messages carry part arrays.
-  const system =
-    typeof systemMessage?.content === 'string'
-      ? systemMessage.content
-      : systemMessage && Array.isArray(systemMessage.content)
-        ? extractTextFromContent(systemMessage.content as MessageContent)
-        : '';
-  const messages = promptMessages
-    .filter((msg) => msg.role !== 'system')
-    .map((msg) => ({
-      role: msg.role as string,
-      content:
-        msg.content && Array.isArray(msg.content)
-          ? extractTextFromContent(msg.content as MessageContent)
-          : '',
-    }));
+  const systemContent = systemMessage?.content;
+
+  const system = Array.isArray(systemContent)
+    ? extractTextFromContent(systemContent)
+    : (systemContent ?? '');
+
+  const messages = toConversation(promptMessages);
+
+  // Tool results stay in `messages` (role `tool`) but not in `prompt`, so
+  // rails that read `prompt` judge what the user and assistant said.
+  const conversation = messages.filter((m) => m.role !== 'tool');
+
   const prompt =
-    messages.length === 1 && messages[0]?.role === 'user'
-      ? messages[0].content
-      : messages.map((m) => m.content).join(' ');
+    conversation.length === 1 && conversation[0]?.role === 'user'
+      ? conversation[0].content
+      : conversation.map((m) => m.content).join(' ');
 
   const normalized = {
     prompt,
@@ -473,9 +298,20 @@ export function normalizeGuardrailContext(
     },
   };
 
-  // Cache the normalized result for future use
   normalizedContextCache.set(params, normalized);
+
   return normalized;
+}
+
+const normalizedContextSchema = z.object({
+  prompt: z.string(),
+  messages: z.array(z.unknown()),
+});
+
+function isNormalizedContext(
+  params: LanguageModelV4CallOptions | InputGuardrailContext,
+): params is NormalizedGuardrailContext {
+  return normalizedContextSchema.safeParse(params).success;
 }
 
 /**
@@ -485,35 +321,29 @@ export function normalizeGuardrailContext(
 export function toNormalizedGuardrailContext(
   params: LanguageModelV4CallOptions | InputGuardrailContext,
 ): NormalizedGuardrailContext {
-  const candidate = params as {
-    prompt?: unknown;
-    messages?: unknown;
-  };
-  if (
-    typeof candidate.prompt === 'string' &&
-    Array.isArray(candidate.messages)
-  ) {
-    return params as NormalizedGuardrailContext;
+  if (isNormalizedContext(params)) {
+    return params;
   }
+
+  // SAFETY: normalizeGuardrailContext only reads `prompt` (falling back to no
+  // messages when it is not a message array) and optional sampling settings,
+  // which every remaining member of the union either carries or omits.
   return normalizeGuardrailContext(params as LanguageModelV4CallOptions);
 }
 
-/**
- * Creates a comprehensive execution summary for enhanced observability
- */
+/** Summarizes a batch of guardrail results: blocked results, timings and pass/block counts. */
 export function createExecutionSummary<
-  M extends Record<string, unknown> = Record<string, unknown>,
+  M extends GuardrailMetadata = DefaultMetadata,
 >(
-  results: GuardrailResult<M>[],
+  results: Array<GuardrailResult<M>>,
   startTime: number,
 ): GuardrailExecutionSummary<M> {
   const endTime = Date.now();
   const totalExecutionTime = endTime - startTime;
   const blockedResults = results.filter((r) => r.tripwireTriggered);
 
-  const execTimes = results
-    .map((r) => r.context?.executionTimeMs)
-    .filter((t): t is number => typeof t === 'number');
+  const execTimes = results.flatMap((r) => r.context?.executionTimeMs ?? []);
+
   const avgTime =
     execTimes.length > 0
       ? execTimes.reduce((a, b) => a + b, 0) / execTimes.length
@@ -522,9 +352,7 @@ export function createExecutionSummary<
   const stats = {
     passed: results.filter((r) => !r.tripwireTriggered).length,
     blocked: blockedResults.length,
-    failed: results.filter(
-      (r) => r.severity === 'critical' && r.tripwireTriggered,
-    ).length,
+    failed: results.filter((r) => r.executionFailed === true).length,
     averageExecutionTime: avgTime,
   };
 
@@ -543,6 +371,8 @@ interface ExecuteOptions {
   parallel?: boolean;
   /** Maximum execution time in milliseconds */
   timeout?: number;
+  /** The caller's signal; aborts the guardrails that are still running */
+  signal?: AbortSignal;
   /** Whether to continue on first failure */
   continueOnFailure?: boolean;
   /** Logging level */
@@ -559,64 +389,102 @@ interface ExecuteOptions {
  * @returns Promise resolving to array of guardrail results
  */
 export async function executeInputGuardrails<
-  M extends Record<string, unknown> = Record<string, unknown>,
+  M extends GuardrailMetadata = DefaultMetadata,
 >(
-  guardrails: InputGuardrail<M>[],
+  guardrails: Array<InputGuardrail<M>>,
   params: InputGuardrailContext,
   options: ExecuteOptions = {},
-): Promise<GuardrailResult<M>[]> {
-  const {
-    parallel = true,
-    timeout = 30_000, // 30 seconds
-    continueOnFailure = true,
-    logLevel = 'warn',
-    logger = console,
-  } = options;
+): Promise<Array<GuardrailResult<M>>> {
+  const { logLevel = 'warn', logger = console } = options;
 
   const enabledGuardrails = prepareGuardrails(guardrails);
-  if (enabledGuardrails.length === 0) return [];
+
+  if (enabledGuardrails.length === 0) {
+    return [];
+  }
+
   return traceGuardrails('input', enabledGuardrails.length, async () => {
-    const invokeWithTimeout = makeInvokeWithTimeout<M, InputGuardrail<M>>(
-      (guardrail, signal) =>
-        Promise.resolve(
-          guardrail.execute(toNormalizedGuardrailContext(params), { signal }),
-        ),
-      timeout,
+    const context = toNormalizedGuardrailContext(params);
+
+    const results = await runGuardrails<M, InputGuardrail<M>>(
+      enabledGuardrails,
+      (guardrail, signal) => guardrail.execute(context, { signal }),
+      options,
     );
 
-    if (!parallel) {
-      return executeSequential(enabledGuardrails, invokeWithTimeout, {
-        continueOnFailure,
-        logLevel,
-        logger,
-        label: 'Input',
-      });
+    for (const result of results) {
+      logResult('Input', result, { logLevel, logger });
     }
 
-    // Parallel: shared-timeout batch, with the enhanced runtime tried first.
-    const runFallback = () =>
-      executeBatchInputGuardrails<M>(
-        enabledGuardrails,
-        toNormalizedGuardrailContext(params),
-        timeout,
-        logLevel,
-        logger,
-      );
-
-    if (USE_ENHANCED_RUNTIME) {
-      try {
-        return await executeInputGuardrailsWithEnhancedRuntime<M>(
-          enabledGuardrails,
-          toNormalizedGuardrailContext(params),
-          { parallel: true, timeout, continueOnFailure },
-        );
-      } catch {
-        // Fallback to standard batch execution if enhanced runtime fails
-        return runFallback();
-      }
-    }
-    return runFallback();
+    return results;
   });
+}
+
+/** What an input stage produced: the params to send on, and every result. */
+interface InputStage<M extends GuardrailMetadata> {
+  /** The call options, with the prompt rewritten by any `rewriteText`. */
+  params: LanguageModelV4CallOptions;
+  /** The context the last guardrails ran with. */
+  context: NormalizedGuardrailContext;
+  results: Array<GuardrailResult<M>>;
+}
+
+/**
+ * Runs input guardrails for a model call. Guardrails with `rewriteText` go
+ * first; the others then check the rewritten prompt, which is what the model
+ * receives.
+ */
+export async function runInputStage<M extends GuardrailMetadata>({
+  guardrails,
+  params,
+  toContext,
+  options,
+}: {
+  guardrails: Array<InputGuardrail<M>>;
+  params: LanguageModelV4CallOptions;
+  toContext: (params: LanguageModelV4CallOptions) => NormalizedGuardrailContext;
+  options: ExecuteOptions;
+}): Promise<InputStage<M>> {
+  const rewriters = guardrails.filter(
+    (g) => g.enabled !== false && g.rewriteText !== undefined,
+  );
+
+  const context = toContext(params);
+
+  if (rewriters.length === 0) {
+    const results = await executeInputGuardrails(guardrails, context, options);
+
+    return { params, context, results };
+  }
+
+  const first = await executeInputGuardrails(rewriters, context, options);
+
+  if (first.some((result) => result.tripwireTriggered)) {
+    return { params, context, results: first };
+  }
+
+  let { prompt } = params;
+
+  for (const { rewriteText } of rewriters) {
+    if (rewriteText !== undefined) {
+      prompt = await rewriteMessages(prompt, rewriteText);
+    }
+  }
+
+  const rewritten = { ...params, prompt };
+  const rewrittenContext = toContext(rewritten);
+
+  const rest = await executeInputGuardrails(
+    guardrails.filter((g) => !rewriters.includes(g)),
+    rewrittenContext,
+    options,
+  );
+
+  return {
+    params: rewritten,
+    context: rewrittenContext,
+    results: [...first, ...rest],
+  };
 }
 
 /**
@@ -627,64 +495,50 @@ export async function executeInputGuardrails<
  * @returns Promise resolving to array of guardrail results
  */
 export async function executeOutputGuardrails<
-  M extends Record<string, unknown> = Record<string, unknown>,
+  M extends GuardrailMetadata = DefaultMetadata,
 >(
-  guardrails: OutputGuardrail<M>[],
+  guardrails: Array<OutputGuardrail<M>>,
   params: OutputGuardrailContext,
   options: ExecuteOptions & {
     /** Accumulated text for streaming scenarios */
     accumulatedText?: string;
   } = {},
-): Promise<GuardrailResult<M>[]> {
-  const {
-    parallel = true,
-    timeout = 30_000, // 30 seconds
-    continueOnFailure = true,
-    logLevel = 'warn',
-    logger = console,
-    accumulatedText,
-  } = options;
+): Promise<Array<GuardrailResult<M>>> {
+  const { logLevel = 'warn', logger = console } = options;
 
   const enabledGuardrails = prepareGuardrails(guardrails);
-  if (enabledGuardrails.length === 0) return [];
+
+  if (enabledGuardrails.length === 0) {
+    return [];
+  }
+
   return traceGuardrails('output', enabledGuardrails.length, async () => {
-    const invokeWithTimeout = makeInvokeWithTimeout<M, OutputGuardrail<M>>(
+    const results = await runGuardrails<M, OutputGuardrail<M>>(
+      enabledGuardrails,
       (guardrail, signal) =>
-        Promise.resolve(guardrail.execute(params, accumulatedText, { signal })),
-      timeout,
+        guardrail.execute(params, options.accumulatedText, { signal }),
+      options,
     );
 
-    if (!parallel) {
-      return executeSequential(enabledGuardrails, invokeWithTimeout, {
-        continueOnFailure,
-        logLevel,
-        logger,
-        label: 'Output',
-      });
+    for (const result of results) {
+      logResult('Output', result, { logLevel, logger });
     }
 
-    // Parallel: each guardrail gets its own timeout, with the enhanced runtime tried first.
-    const runFallback = () =>
-      executeParallelPerGuardrail(
-        enabledGuardrails,
-        invokeWithTimeout,
-        'Output',
-        logLevel,
-        logger,
-      );
-
-    if (USE_ENHANCED_RUNTIME) {
-      try {
-        return await executeOutputGuardrailsWithEnhancedRuntime<M>(
-          enabledGuardrails,
-          params,
-          { parallel: true, timeout, continueOnFailure, accumulatedText },
-        );
-      } catch {
-        // Fallback to standard parallel execution if enhanced runtime fails
-        return runFallback();
-      }
-    }
-    return runFallback();
+    return results;
   });
+}
+
+/**
+ * Callable check that works across realms (vm contexts, iframes, workers),
+ * where `instanceof Function` is false for real functions.
+ */
+export function isCallable<T>(
+  value: T,
+): value is Extract<T, (...args: Array<never>) => void> {
+  return Object.prototype.toString.call(value).endsWith('Function]');
+}
+
+/** Object check that works across realms, unlike `instanceof Object`. */
+export function isObjectLike(value: unknown): value is object {
+  return value !== null && Object(value) === value;
 }

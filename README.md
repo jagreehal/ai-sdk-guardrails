@@ -46,9 +46,8 @@ This is a pnpm monorepo containing:
 ai-sdk-guardrails/
 ├── packages/
 │   ├── ai-sdk-guardrails/    # Main library package (published to npm)
-│   └── examples/              # 60+ usage examples
+│   └── examples/              # 62 runnable examples
 ├── docs/                      # Documentation site (GitHub Pages)
-└── wizard-prototype/          # Interactive guardrail configuration wizard
 ```
 
 ### Packages
@@ -66,7 +65,7 @@ ai-sdk-guardrails/
 ### Prerequisites
 
 - Node.js 22+
-- pnpm 9+
+- pnpm 10+ (pinned via `packageManager`)
 
 ### Getting Started
 
@@ -91,7 +90,7 @@ pnpm type-check
 pnpm --filter ai-sdk-guardrails build
 
 # Run example
-pnpm --filter @ai-sdk-guardrails/examples dev examples/01-input-length-limit.ts
+pnpm --filter @ai-sdk-guardrails/examples dev 01-input-length-limit.ts
 
 # Test specific package
 pnpm --filter ai-sdk-guardrails test

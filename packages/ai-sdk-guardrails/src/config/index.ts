@@ -18,6 +18,7 @@ export type {
   PipelineConfig,
   GuardrailBundleResult,
   GuardrailContext,
+  CheckFn,
   // The same shared per-guardrail result shape as the package root; re-exported
   // here so config-runtime callers can import it from this subpath.
   GuardrailResult,
@@ -29,10 +30,17 @@ export {
   validatePipelineConfig,
   runGuardrails,
   runStageGuardrails,
+  runPipeline,
   checkPlainText,
   instantiateGuardrails,
   configUtils,
   runtimeUtils,
+} from '../enhanced-runtime';
+
+export type {
+  PipelineResponse,
+  PipelineResult,
+  RunPipelineOptions,
 } from '../enhanced-runtime';
 
 export {
@@ -40,6 +48,7 @@ export {
   GuardrailRegistry,
   createRegistry,
 } from '../registry';
+
 export { GuardrailSpec, ConfiguredGuardrail } from '../spec';
 
 export {

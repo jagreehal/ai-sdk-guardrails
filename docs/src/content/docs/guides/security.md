@@ -19,12 +19,12 @@ const system = hardenSystemPrompt('You are a financial advisor.', {
 await generateText({ model, system, prompt: userInput });
 ```
 
-`evaluatePromptDefense` does the reverse. It grades a prompt A to F against 13 OWASP-LLM defense vectors and names the ones you skipped. Run it in CI so a weak prompt fails the build:
+`evaluatePromptDefense` does the reverse. It grades a prompt A to F against 12 OWASP-LLM defense vectors and names the ones you skipped. Run it in CI so a weak prompt fails the build:
 
 ```ts
 import { evaluatePromptDefense } from 'ai-sdk-guardrails';
 
-const report = evaluatePromptDefense(system);
+const report = evaluatePromptDefense(mySystemPrompt);
 if (report.isBlocking('B')) {
   throw new Error(
     `Prompt scored ${report.grade}; missing: ${report.missing.join(', ')}`,
@@ -52,7 +52,7 @@ const model = withGuardrails({
 });
 ```
 
-`highEntropyDetector` flags input whose Shannon entropy runs abnormally high, the signature of base64 blobs, ciphertext, or packed payloads smuggled into a prompt. Ordinary prose sits well under the threshold.
+`highEntropyDetector` flags input whose Shannon entropy runs abnormally high, the signature of base64 blobs, ciphertext, or packed payloads smuggled into a prompt. Simple prose sits under the 4.5 threshold. Text with many digits, capitals and symbols can exceed it, so raise `threshold` if you see false alarms.
 
 ## Layer 3: Vet MCP tools before you use them
 
@@ -61,7 +61,10 @@ A compromised MCP server can hide instructions inside a tool description or ship
 ```ts
 import { scanMcpTools } from 'ai-sdk-guardrails';
 
-const results = scanMcpTools(await mcpClient.listTools());
+const { tools: definitions } = await mcpClient.listTools();
+const results = scanMcpTools(
+  definitions.map((t) => ({ name: t.name, description: t.description ?? '' })),
+);
 const risky = results.filter((r) => !r.safe);
 if (risky.length > 0) {
   throw new Error(
@@ -70,26 +73,26 @@ if (risky.length > 0) {
 }
 ```
 
-This guards the supply chain. For runtime defense against malicious tool _responses_, add `mcpSecurityGuardrail` to your output guardrails.
+This guards the supply chain. For runtime defense against malicious tool _responses_, add `mcpSecurityGuardrail` to your output guardrails. The [MCP Security guide](/guides/mcp/) covers the whole flow and its limits.
 
 ## Layer 4: Guard the output
 
-Even a clean request can produce a response that leaks the system prompt or sensitive data. `systemPromptLeakDetector` catches the model echoing its own instructions; `sensitiveDataFilter` strips secrets and API keys.
+Even a clean request can produce a response that leaks the system prompt or sensitive data. `systemPromptLeakDetector` catches the model echoing its own instructions; `secretRedaction` blocks responses that contain keys, tokens or passwords.
 
 ```ts
 import {
   withGuardrails,
   systemPromptLeakDetector,
-  sensitiveDataFilter,
+  secretRedaction,
 } from 'ai-sdk-guardrails';
 
 const model = withGuardrails({
   model: openai('gpt-4o'),
-  outputGuardrails: [systemPromptLeakDetector(), sensitiveDataFilter()],
+  outputGuardrails: [systemPromptLeakDetector(), secretRedaction],
 });
 ```
 
-When a leak trips, `systemPromptLeakDetector` puts a redacted copy on `metadata.sanitized`. Pair it with `replaceOnBlocked` to return the cleaned text instead of the leak.
+When a leak trips, `systemPromptLeakDetector` puts a redacted copy on `metadata.sanitized`. Read it in `onOutputBlocked` to use the cleaned text. Your caller gets an `[Output blocked: ...]` message.
 
 ## Putting it together
 

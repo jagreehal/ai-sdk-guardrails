@@ -3,7 +3,7 @@ title: How Guardrails Work
 description: Understanding the architecture and execution flow of AI SDK Guardrails
 ---
 
-Guardrails run **in parallel** with your AI calls as middleware, providing a non-invasive way to add safety and quality controls.
+Guardrails run as middleware: input guardrails before the model call, output guardrails after it. Guardrails in the same stage run in parallel with each other.
 
 ## Architecture
 
@@ -61,7 +61,7 @@ Output guardrails run **after** the AI model responds:
 const model = withGuardrails({
   model: openai('gpt-4o'),
   outputGuardrails: [
-    sensitiveDataFilter(), // Remove secrets
+    sensitiveDataFilter(), // Block personal data and keys
     minLengthRequirement(100), // Enforce quality
   ],
 });
@@ -105,6 +105,7 @@ const model = withGuardrails({
   model: openai('gpt-4o'),
   outputGuardrails: [toxicityFilter()],
   streamMode: 'progressive',
+  stopOnGuardrailViolation: 1, // Block text on the first violation
 });
 ```
 
@@ -141,9 +142,12 @@ const model = withGuardrails({
   inputGuardrails: [piiDetector()],
   throwOnBlocked: true, // Throw errors
   executionOptions: {
-    continueOnFailure: true, // Continue if guardrail fails
+    parallel: false,
+    continueOnFailure: true, // Run the remaining guardrails after one trips
   },
 });
 ```
+
+A guardrail that throws or times out blocks. The `executionOptions.logLevel` setting (`warn` by default) logs triggered and failed guardrails to the console, or to your own `logger`.
 
 See [Basic Protection](/guides/basic-protection/) for error-handling strategies.
