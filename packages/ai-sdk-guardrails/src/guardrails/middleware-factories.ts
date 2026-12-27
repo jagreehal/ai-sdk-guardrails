@@ -8,773 +8,628 @@
  * `withGuardrails`; prefer that for the common path.
  */
 
-import type {
-  LanguageModelV4FinishReason,
-  LanguageModelV4Usage,
-} from '@ai-sdk/provider';
-import { GuardrailsOutputError, GuardrailsInputError } from '../errors';
-import { extractContent } from './output';
+import type { GuardrailMetadata } from '../enhanced-types';
+import {
+  blockedGuardrailsOf,
+  GuardrailsInputError,
+  GuardrailsOutputError,
+} from '../errors';
 import {
   createDefaultBuildRetryParams,
+  findGuardrailForResult,
   resolveRetryConfig,
 } from './retry-helpers';
+import { backoffWait, resolveBackoff } from '../timeout';
 import {
   checkStreamStopCondition,
   createExecutionSummary,
-  executeInputGuardrails,
   executeOutputGuardrails,
   normalizeGuardrailContext,
+  runInputStage,
 } from './internal';
 import {
   snapshotGenerateResultText,
   syncGenerateResultTextAfterGuardrails,
 } from './generate-result-sync';
+import {
+  emptyV4Usage,
+  enqueueAll,
+  finishReasonOther,
+  responseParts,
+  withStreamText,
+} from './response-parts';
 import type {
+  StreamedOutputSnapshot,
+  BlockedOutputResult,
   OutputGuardrail,
   GuardrailResult,
-  OutputGuardrailContext,
   AIResult,
   LanguageModelV4,
   LanguageModelV4Middleware,
   LanguageModelV4CallOptions,
+  LanguageModelV4FinishReason,
   LanguageModelV4GenerateResult,
-  LanguageModelV4StreamResult,
   LanguageModelV4StreamPart,
+  LanguageModelV4ToolCall,
+  LanguageModelV4Usage,
   InputGuardrailsMiddlewareConfig,
+  NormalizedGuardrailContext,
   OutputGuardrailsMiddlewareConfig,
   GuardrailExecutionSummary,
+  RequestContext,
 } from '../types';
 
-// V4-compatible helpers for mock responses
-const emptyV4Usage: LanguageModelV4Usage = {
-  inputTokens: {
-    total: 0,
-    noCache: undefined,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-  },
-  outputTokens: {
-    total: 0,
-    text: undefined,
-    reasoning: undefined,
-  },
-};
+type V4StreamTransform = TransformStream<
+  LanguageModelV4StreamPart,
+  LanguageModelV4StreamPart
+>;
 
-const finishReasonStop: LanguageModelV4FinishReason = {
-  unified: 'stop',
-  raw: undefined,
-};
+/** The normalized context of a call, with the request context when there is one. */
+function contextOf<TContext>(
+  params: LanguageModelV4CallOptions,
+  requestContext: RequestContext<TContext> | undefined,
+): NormalizedGuardrailContext {
+  const base = normalizeGuardrailContext(params);
 
-const finishReasonOther: LanguageModelV4FinishReason = {
-  unified: 'other',
-  raw: undefined,
-};
+  // SAFETY: guardrails treat requestContext.metadata as an opaque value the
+  // caller supplied; TContext only types the caller's side of it.
+  return requestContext === undefined
+    ? base
+    : // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY
+      ({ ...base, requestContext } as NormalizedGuardrailContext);
+}
+
+const blockedText = (
+  stage: 'Input' | 'Output',
+  results: Array<GuardrailResult>,
+) => `[${stage} blocked: ${results.map((r) => r.message).join(', ')}]`;
 
 /**
- * Creates an input guardrails middleware that executes before AI calls
- * Follows AI SDK 5 middleware patterns
+ * Input results blocked in `transformParams`, keyed by the params object it
+ * returns (the AI SDK passes that same object to `wrapGenerate`/`wrapStream`).
+ */
+const blockedInputs = new WeakMap<
+  LanguageModelV4CallOptions,
+  Array<GuardrailResult>
+>();
+
+/**
+ * View a provider-level or streamed result as the `AIResult` that output
+ * guardrails receive.
+ */
+export function asGuardrailResult(
+  result: BlockedOutputResult | { text: string },
+): AIResult {
+  // SAFETY: output guardrails read results structurally (extractContent and
+  // optional text/content/usage/finishReason/toolCalls fields). In middleware
+  // the value is the provider's V4 result or a streamed partial rather than
+  // the generateText result that AIResult names.
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- see SAFETY
+  return result as AIResult;
+}
+
+interface BlockedCall<M> {
+  summary: GuardrailExecutionSummary<M>;
+  context: NormalizedGuardrailContext;
+  params: LanguageModelV4CallOptions;
+}
+
+type CompleteMiddleware = Required<
+  Pick<
+    LanguageModelV4Middleware,
+    'specificationVersion' | 'transformParams' | 'wrapGenerate' | 'wrapStream'
+  >
+>;
+
+/** An input config whose callback also receives the params sent on. */
+export type InputMiddlewareConfig<M, TContext> = Omit<
+  InputGuardrailsMiddlewareConfig<M, TContext>,
+  'onInputBlocked'
+> & {
+  onBlocked?: (blocked: BlockedCall<M>) => void | Promise<void>;
+};
+
+/** The input lifecycle shared by every guardrail middleware. */
+export function createInputMiddleware<M extends GuardrailMetadata, TContext>({
+  inputGuardrails,
+  context: requestContext,
+  executionOptions = {},
+  onBlocked,
+  throwOnBlocked = false,
+}: InputMiddlewareConfig<M, TContext>): CompleteMiddleware {
+  return {
+    specificationVersion: 'v4' as const,
+    transformParams: async ({ params: originalParams }) => {
+      const startTime = Date.now();
+
+      const { params, context, results } = await runInputStage<M>({
+        guardrails: inputGuardrails,
+        params: originalParams,
+        options: { ...executionOptions, signal: originalParams.abortSignal },
+        toContext: (callOptions) => contextOf(callOptions, requestContext),
+      });
+
+      // A cancelled call is not a violation, even if a guardrail failed on it.
+      originalParams.abortSignal?.throwIfAborted();
+
+      const blockedResults = results.filter((r) => r.tripwireTriggered);
+
+      if (blockedResults.length === 0) {
+        return params;
+      }
+
+      await onBlocked?.({
+        summary: createExecutionSummary<M>(results, startTime),
+        context,
+        params,
+      });
+
+      if (throwOnBlocked) {
+        throw new GuardrailsInputError(blockedGuardrailsOf(blockedResults));
+      }
+
+      blockedInputs.set(params, blockedResults);
+
+      return Object.assign(params, { guardrailsBlocked: blockedResults });
+    },
+
+    wrapGenerate: async ({ doGenerate, params }) => {
+      const blockedResults = blockedInputs.get(params);
+
+      if (blockedResults === undefined) {
+        return doGenerate();
+      }
+
+      const text = blockedText('Input', blockedResults);
+
+      return Object.assign(
+        {
+          content: [{ type: 'text' as const, text }],
+          finishReason: finishReasonOther,
+          usage: emptyV4Usage,
+          warnings: [],
+          response: { headers: {} },
+        },
+        { text, rawCall: { rawPrompt: params.prompt, rawSettings: {} } },
+      );
+    },
+
+    wrapStream: async ({ doStream, params }) => {
+      const blockedResults = blockedInputs.get(params);
+
+      if (blockedResults === undefined) {
+        return doStream();
+      }
+
+      const text = blockedText('Input', blockedResults);
+
+      return {
+        stream: new ReadableStream<LanguageModelV4StreamPart>({
+          start(controller) {
+            enqueueAll(controller, responseParts([{ type: 'text', text }]));
+            controller.close();
+          },
+        }),
+      };
+    },
+  };
+}
+
+/**
+ * Creates an input guardrails middleware that executes before AI calls.
  *
  * @internal Advanced API - Use withGuardrails() for simpler usage
  * @param config - Input guardrails configuration
  * @returns AI SDK middleware that executes input guardrails
  */
 export function inputGuardrailsMiddleware<
-  M extends Record<string, unknown> = Record<string, unknown>,
->(config: InputGuardrailsMiddlewareConfig<M>): LanguageModelV4Middleware {
-  const {
-    inputGuardrails,
-    context,
-    executionOptions = {},
-    onInputBlocked,
-    throwOnBlocked = false,
-  } = config;
+  M extends GuardrailMetadata = GuardrailMetadata,
+>({
+  onInputBlocked,
+  ...config
+}: InputGuardrailsMiddlewareConfig<M>): LanguageModelV4Middleware {
+  return createInputMiddleware({
+    ...config,
+    onBlocked: ({ summary, context }) => onInputBlocked?.(summary, context),
+  });
+}
+
+/** An output config whose callback also receives the call's params. */
+export type OutputMiddlewareConfig<M, TContext> = Omit<
+  OutputGuardrailsMiddlewareConfig<M, TContext>,
+  'onOutputBlocked'
+> & {
+  onBlocked?: (
+    blocked: BlockedCall<M> & { result: BlockedOutputResult },
+  ) => void | Promise<void>;
+};
+
+/** The output lifecycle shared by every guardrail middleware. */
+export function createOutputMiddleware<M extends GuardrailMetadata, TContext>({
+  outputGuardrails,
+  context: requestContext,
+  executionOptions = {},
+  onBlocked,
+  throwOnBlocked = false,
+  replaceOnBlocked = true,
+  streamMode = 'buffer',
+  retry,
+  stopOnGuardrailViolation = false,
+}: OutputMiddlewareConfig<M, TContext>): Omit<
+  CompleteMiddleware,
+  'transformParams'
+> {
+  const evaluate = async (
+    params: LanguageModelV4CallOptions,
+    result: BlockedOutputResult,
+    accumulatedText?: string,
+  ): Promise<GuardrailExecutionSummary<M>> => {
+    const startTime = Date.now();
+
+    const results = await executeOutputGuardrails<M>(
+      outputGuardrails,
+      {
+        input: contextOf(params, requestContext),
+        result: asGuardrailResult(result),
+      },
+      { ...executionOptions, accumulatedText, signal: params.abortSignal },
+    );
+
+    params.abortSignal?.throwIfAborted();
+
+    return createExecutionSummary<M>(results, startTime);
+  };
+
+  const notify = async (
+    summary: GuardrailExecutionSummary<M>,
+    params: LanguageModelV4CallOptions,
+    result: BlockedOutputResult,
+  ): Promise<void> =>
+    onBlocked?.({
+      summary,
+      context: contextOf(params, requestContext),
+      params,
+      result,
+    });
+
+  /** Calls the model again until a response passes, up to the retry limit. */
+  const retryBlocked = async ({
+    summary,
+    params,
+    result,
+    model,
+  }: {
+    summary: GuardrailExecutionSummary<M>;
+    params: LanguageModelV4CallOptions;
+    result: BlockedOutputResult;
+    model: LanguageModelV4;
+  }): Promise<LanguageModelV4GenerateResult | undefined> => {
+    const blocking = summary.blockedResults
+      .map((r) => findGuardrailForResult(r, outputGuardrails))
+      .filter((g): g is OutputGuardrail<M> => g !== undefined);
+
+    const { maxRetries, backoffMs } = resolveRetryConfig(retry, blocking);
+
+    if (retry?.onlyWhen && !retry.onlyWhen(summary)) {
+      return undefined;
+    }
+
+    let lastParams = params;
+    let lastResult = result;
+    let lastSummary = summary;
+
+    for (let attempt = 1; attempt <= maxRetries; attempt++) {
+      await backoffWait(resolveBackoff(backoffMs, attempt), params.abortSignal);
+
+      const buildRetryParams =
+        retry?.buildRetryParams ??
+        createDefaultBuildRetryParams({
+          outputGuardrails,
+          multipleBlockedStrategy:
+            retry?.multipleBlockedStrategy ?? 'highest-severity',
+          attempt,
+          maxRetries,
+        });
+
+      const nextParams = buildRetryParams({
+        summary: lastSummary,
+        originalParams: params,
+        lastParams,
+        lastResult: asGuardrailResult(lastResult),
+      });
+
+      const next = await model.doGenerate(nextParams);
+      const before = snapshotGenerateResultText(next);
+      const nextSummary = await evaluate(nextParams, next);
+
+      if (nextSummary.blockedResults.length === 0) {
+        return syncGenerateResultTextAfterGuardrails(next, before);
+      }
+
+      lastParams = nextParams;
+      lastResult = next;
+      lastSummary = nextSummary;
+    }
+
+    return undefined;
+  };
+
+  /** Holds the whole stream back, then checks it once. */
+  const bufferedTransform = (
+    params: LanguageModelV4CallOptions,
+    model: LanguageModelV4,
+  ): V4StreamTransform => {
+    let text = '';
+    let usage: LanguageModelV4Usage | undefined;
+    let finishReason: LanguageModelV4FinishReason | undefined;
+    const chunks: Array<LanguageModelV4StreamPart> = [];
+    const toolCalls: Array<LanguageModelV4ToolCall> = [];
+
+    return new TransformStream({
+      transform(chunk) {
+        if (chunk.type === 'text-delta') {
+          text += chunk.delta;
+        } else if (chunk.type === 'tool-call') {
+          toolCalls.push(chunk);
+        } else if (chunk.type === 'finish') {
+          ({ usage, finishReason } = chunk);
+        }
+
+        chunks.push(chunk);
+      },
+      async flush(controller) {
+        const result: StreamedOutputSnapshot = {
+          text,
+          content: [{ type: 'text', text }, ...toolCalls],
+          usage,
+          finishReason,
+        };
+
+        const before = snapshotGenerateResultText(result);
+        const summary = await evaluate(params, result, text);
+
+        if (summary.blockedResults.length === 0) {
+          syncGenerateResultTextAfterGuardrails(result, before);
+
+          enqueueAll(
+            controller,
+            result.text === text ? chunks : withStreamText(chunks, result.text),
+          );
+
+          return;
+        }
+
+        const repaired = await retryBlocked({ summary, params, result, model });
+
+        if (repaired !== undefined) {
+          enqueueAll(controller, responseParts(repaired.content, repaired));
+
+          return;
+        }
+
+        await notify(summary, params, result);
+
+        if (throwOnBlocked) {
+          controller.error(
+            new GuardrailsOutputError(
+              blockedGuardrailsOf(summary.blockedResults),
+            ),
+          );
+
+          return;
+        }
+
+        const replacement = responseParts([
+          { type: 'text', text: blockedText('Output', summary.blockedResults) },
+        ]);
+
+        enqueueAll(controller, replaceOnBlocked ? replacement : chunks);
+      },
+    });
+  };
+
+  /** Checks every text delta and tool call before passing it on. */
+  const progressiveTransform = (
+    params: LanguageModelV4CallOptions,
+  ): V4StreamTransform => {
+    let text = '';
+    let stopped = false;
+    let chunkIndex = 0;
+    const toolCalls: Array<LanguageModelV4ToolCall> = [];
+    const openText = new Set<string>();
+    const heldInputs = new Map<string, Array<LanguageModelV4StreamPart>>();
+
+    const violations: Array<{
+      chunkIndex: number;
+      summary: GuardrailExecutionSummary<M>;
+    }> = [];
+
+    /** Ends the stream with `parts`, closing any text block still open. */
+    const stop = (
+      controller: TransformStreamDefaultController<LanguageModelV4StreamPart>,
+      parts: Array<LanguageModelV4StreamPart>,
+    ): void => {
+      stopped = true;
+      enqueueAll(controller, [
+        ...Array.from(openText, (id) => ({ type: 'text-end' as const, id })),
+        ...parts,
+      ]);
+    };
+
+    return new TransformStream({
+      async transform(chunk, controller) {
+        if (stopped) {
+          return;
+        }
+
+        switch (chunk.type) {
+          case 'text-start': {
+            openText.add(chunk.id);
+            controller.enqueue(chunk);
+
+            return;
+          }
+
+          case 'text-end': {
+            openText.delete(chunk.id);
+            controller.enqueue(chunk);
+
+            return;
+          }
+
+          // Arguments are held until the finished call has been checked.
+          case 'tool-input-start':
+          case 'tool-input-delta':
+          case 'tool-input-end': {
+            heldInputs.set(chunk.id, [
+              ...(heldInputs.get(chunk.id) ?? []),
+              chunk,
+            ]);
+
+            return;
+          }
+
+          case 'text-delta': {
+            text += chunk.delta;
+            break;
+          }
+
+          case 'tool-call': {
+            toolCalls.push(chunk);
+            break;
+          }
+
+          default: {
+            controller.enqueue(chunk);
+
+            return;
+          }
+        }
+
+        chunkIndex++;
+
+        const result: StreamedOutputSnapshot = {
+          text,
+          content: [{ type: 'text', text }, ...toolCalls],
+        };
+
+        const summary = await evaluate(params, result, text);
+        const { blockedResults } = summary;
+
+        if (blockedResults.length > 0) {
+          violations.push({ chunkIndex, summary });
+        }
+
+        const stopEarly =
+          blockedResults.length > 0 &&
+          checkStreamStopCondition(stopOnGuardrailViolation, violations);
+
+        const blocksCall =
+          blockedResults.length > 0 && chunk.type === 'tool-call';
+
+        if (stopEarly || blocksCall) {
+          await notify(summary, params, result);
+
+          if (throwOnBlocked) {
+            stopped = true;
+            controller.error(
+              new GuardrailsOutputError(blockedGuardrailsOf(blockedResults)),
+            );
+
+            return;
+          }
+
+          if (replaceOnBlocked) {
+            stop(
+              controller,
+              responseParts([
+                { type: 'text', text: blockedText('Output', blockedResults) },
+              ]),
+            );
+
+            return;
+          }
+        }
+
+        if (chunk.type === 'tool-call') {
+          enqueueAll(controller, heldInputs.get(chunk.toolCallId) ?? []);
+          heldInputs.delete(chunk.toolCallId);
+        }
+
+        controller.enqueue(chunk);
+
+        if (stopEarly) {
+          stop(controller, responseParts([]));
+        }
+      },
+    });
+  };
 
   return {
     specificationVersion: 'v4' as const,
-    transformParams: async ({
-      params,
-    }: {
-      type: 'generate' | 'stream';
-      params: LanguageModelV4CallOptions;
-      model: LanguageModelV4;
-    }) => {
-      // Start from original params; only add helper property if we actually block
-      const baseContext = normalizeGuardrailContext(params);
+    wrapGenerate: async ({ doGenerate, params, model }) => {
+      const result = await doGenerate();
+      const before = snapshotGenerateResultText(result);
+      const summary = await evaluate(params, result);
 
-      // Create new context with request context to avoid mutating cached context
-      const guardrailContext = context
-        ? { ...baseContext, requestContext: context }
-        : baseContext;
+      if (summary.blockedResults.length > 0) {
+        const repaired = await retryBlocked({ summary, params, result, model });
 
-      const executionStartTime = Date.now();
-      const inputResults = await executeInputGuardrails<M>(
-        inputGuardrails,
-        guardrailContext,
-        executionOptions,
-      );
-
-      const blockedResults = inputResults.filter((r) => r.tripwireTriggered);
-      if (blockedResults.length > 0) {
-        if (onInputBlocked) {
-          const executionSummary = createExecutionSummary<M>(
-            inputResults,
-            executionStartTime,
-          );
-          onInputBlocked(executionSummary, guardrailContext);
+        if (repaired !== undefined) {
+          return repaired;
         }
+
+        await notify(summary, params, result);
 
         if (throwOnBlocked) {
-          const blockedGuardrails = blockedResults.map((r) => ({
-            name: r.context?.guardrailName || 'unknown',
-            message: r.message || 'Blocked',
-            severity: r.severity || ('medium' as const),
-          }));
-
-          throw new GuardrailsInputError(blockedGuardrails);
+          throw new GuardrailsOutputError(
+            blockedGuardrailsOf(summary.blockedResults),
+          );
         }
 
-        // Store blocked results for later use by wrapGenerate/wrapStream
-        const enhancedParams = params as LanguageModelV4CallOptions & {
-          guardrailsBlocked?: GuardrailResult[];
-        };
-        enhancedParams.guardrailsBlocked = blockedResults;
-        return enhancedParams;
+        if (replaceOnBlocked) {
+          const text = blockedText('Output', summary.blockedResults);
+
+          return Object.assign(
+            { ...result, content: [{ type: 'text' as const, text }] },
+            { text },
+          );
+        }
       }
 
-      // No blocks: return original params unchanged for strict equality expectations
-      return params;
+      return syncGenerateResultTextAfterGuardrails(result, before);
     },
 
-    wrapGenerate: async ({
-      doGenerate,
-      params,
-    }: {
-      doGenerate: () => PromiseLike<LanguageModelV4GenerateResult>;
-      doStream: () => PromiseLike<LanguageModelV4StreamResult>;
-      params: LanguageModelV4CallOptions;
-      model: LanguageModelV4;
-    }) => {
-      const paramsWithGuardrails = params as LanguageModelV4CallOptions & {
-        guardrailsBlocked?: GuardrailResult[];
+    wrapStream: async ({ doStream, params, model }) => {
+      const { stream } = await doStream();
+
+      return {
+        stream: stream.pipeThrough(
+          streamMode === 'buffer'
+            ? bufferedTransform(params, model)
+            : progressiveTransform(params),
+        ),
       };
-
-      if (paramsWithGuardrails.guardrailsBlocked) {
-        const blockedResults = paramsWithGuardrails.guardrailsBlocked;
-        const blockedMessage = blockedResults.map((r) => r.message).join(', ');
-        const blockedText = `[Input blocked: ${blockedMessage}]`;
-
-        return {
-          text: blockedText,
-          content: [{ type: 'text', text: blockedText }],
-          finishReason: finishReasonOther,
-          usage: emptyV4Usage,
-          warnings: [],
-          rawCall: { rawPrompt: params.prompt, rawSettings: {} },
-          response: { headers: {} },
-        };
-      }
-
-      return doGenerate();
-    },
-
-    wrapStream: async ({
-      doStream,
-      params,
-    }: {
-      doGenerate: () => PromiseLike<LanguageModelV4GenerateResult>;
-      doStream: () => PromiseLike<LanguageModelV4StreamResult>;
-      params: LanguageModelV4CallOptions;
-      model: LanguageModelV4;
-    }) => {
-      const paramsWithGuardrails = params as LanguageModelV4CallOptions & {
-        guardrailsBlocked?: GuardrailResult[];
-      };
-
-      if (paramsWithGuardrails.guardrailsBlocked) {
-        const blockedResults = paramsWithGuardrails.guardrailsBlocked;
-        const blockedMessage = blockedResults.map((r) => r.message).join(', ');
-
-        const stream = new ReadableStream<LanguageModelV4StreamPart>({
-          start(controller) {
-            controller.enqueue({
-              type: 'text-delta',
-              id: '1',
-              delta: `[Input blocked: ${blockedMessage}]`,
-            });
-            controller.enqueue({
-              type: 'finish',
-              finishReason: finishReasonOther,
-              usage: emptyV4Usage,
-            });
-            controller.close();
-          },
-        });
-
-        return { stream };
-      }
-
-      return doStream();
     },
   };
 }
 
 /**
- * Creates an output guardrails middleware that executes after AI calls
- * Follows AI SDK 5 middleware patterns
+ * Creates an output guardrails middleware that executes after AI calls.
  *
  * @internal Advanced API - Use withGuardrails() for simpler usage
  * @param config - Output guardrails configuration
  * @returns AI SDK middleware that executes output guardrails
  */
 export function outputGuardrailsMiddleware<
-  M extends Record<string, unknown> = Record<string, unknown>,
->(config: OutputGuardrailsMiddlewareConfig<M>): LanguageModelV4Middleware {
-  const {
-    outputGuardrails,
-    context,
-    executionOptions = {},
-    onOutputBlocked,
-    throwOnBlocked = false,
-    replaceOnBlocked = true,
-    streamMode = 'buffer',
-    retry,
-    stopOnGuardrailViolation,
-  } = config;
-
-  return {
-    specificationVersion: 'v4' as const,
-    wrapGenerate: async ({
-      doGenerate,
-      params,
-      model,
-    }: {
-      doGenerate: () => PromiseLike<LanguageModelV4GenerateResult>;
-      doStream: () => PromiseLike<LanguageModelV4StreamResult>;
-      params: LanguageModelV4CallOptions;
-      model: LanguageModelV4;
-    }) => {
-      const result = await doGenerate();
-      const resultTextBeforeGuardrails = snapshotGenerateResultText(result);
-
-      // Use normalized context for better type safety
-      const baseContext = normalizeGuardrailContext(params);
-
-      // Create new context with request context to avoid mutating cached context
-      const guardrailContext = context
-        ? { ...baseContext, requestContext: context }
-        : baseContext;
-
-      // Create a proper AIResult that works for both generateText and generateText with Output.object()
-      const aiResult: AIResult = result as unknown as AIResult;
-      // For middleware, we work with the raw model result
-      // Note: generateText with Output.object() scenarios should use executeOutputGuardrails() post-generation
-
-      const outputContext: OutputGuardrailContext = {
-        input: guardrailContext,
-        result: aiResult,
-      };
-
-      const startTime = Date.now();
-      const outputResults = await executeOutputGuardrails<M>(
-        outputGuardrails,
-        outputContext,
-        executionOptions,
-      );
-
-      const executionSummary = createExecutionSummary<M>(
-        outputResults,
-        startTime,
-      );
-      if (executionSummary.blockedResults.length > 0) {
-        // Get blocked guardrail objects for retry config resolution
-        const blockedGuardrailObjects = executionSummary.blockedResults
-          .map((r: GuardrailResult) =>
-            outputGuardrails.find(
-              (g) =>
-                g.name ===
-                (r.context?.guardrailName ??
-                  (r.info as Record<string, unknown> | undefined)
-                    ?.guardrailName),
-            ),
-          )
-          .filter((g): g is OutputGuardrail<M> => g !== undefined);
-
-        // Resolve effective retry config (withGuardrails level takes precedence)
-        const effectiveRetry = resolveRetryConfig(
-          retry,
-          blockedGuardrailObjects,
-        );
-
-        // Auto-retry path - inline retry logic (middleware pattern limitation)
-        if (
-          effectiveRetry.maxRetries > 0 &&
-          (retry?.onlyWhen ? retry.onlyWhen(executionSummary) : true)
-        ) {
-          const maxRetries = effectiveRetry.maxRetries;
-          let lastParams = params;
-          let lastResult = result;
-
-          for (let attempt = 1; attempt <= maxRetries; attempt++) {
-            const wait =
-              typeof effectiveRetry.backoffMs === 'function'
-                ? effectiveRetry.backoffMs(attempt)
-                : (effectiveRetry.backoffMs ?? 0);
-            if (wait && wait > 0) {
-              await new Promise((r) => setTimeout(r, wait));
-            }
-
-            // Use provided buildRetryParams or create default
-            const buildRetryParams =
-              retry?.buildRetryParams ??
-              createDefaultBuildRetryParams({
-                outputGuardrails,
-                multipleBlockedStrategy:
-                  retry?.multipleBlockedStrategy ?? 'highest-severity',
-                attempt,
-                maxRetries,
-              });
-
-            const nextParams = buildRetryParams({
-              summary: executionSummary,
-              originalParams: params,
-              lastParams,
-              lastResult: lastResult as unknown as AIResult,
-            });
-
-            // Call model with new params
-            const retryRaw = await model.doGenerate(nextParams);
-            const retryTextBeforeGuardrails =
-              snapshotGenerateResultText(retryRaw);
-            const retryResult = retryRaw;
-
-            const retryContext: OutputGuardrailContext = {
-              input: normalizeGuardrailContext(nextParams),
-              result: retryResult as unknown as AIResult,
-            };
-            const retryStart = Date.now();
-            const retryResults = await executeOutputGuardrails<M>(
-              outputGuardrails,
-              retryContext,
-              executionOptions,
-            );
-            const retrySummary = createExecutionSummary<M>(
-              retryResults,
-              retryStart,
-            );
-
-            if (retrySummary.blockedResults.length === 0) {
-              return syncGenerateResultTextAfterGuardrails(
-                retryRaw,
-                retryTextBeforeGuardrails,
-              );
-            }
-
-            // Prepare for potential next attempt
-            lastParams = nextParams;
-            lastResult = retryResult;
-          }
-        }
-
-        if (onOutputBlocked) {
-          onOutputBlocked(executionSummary, guardrailContext, result);
-        }
-
-        if (throwOnBlocked) {
-          const blockedGuardrails = executionSummary.blockedResults.map(
-            (r: GuardrailResult) => ({
-              name: r.context?.guardrailName || 'unknown',
-              message: r.message || 'Blocked',
-              severity: r.severity || ('medium' as const),
-            }),
-          );
-          throw new GuardrailsOutputError(blockedGuardrails);
-        }
-
-        // Replace output with blocked message if replaceOnBlocked is true (for generateText)
-        if (replaceOnBlocked) {
-          const blockedMessage = executionSummary.blockedResults
-            .map((r) => r.message)
-            .join(', ');
-          const blockedText = `[Output blocked: ${blockedMessage}]`;
-          const replaced = {
-            ...(result as unknown as Record<string, unknown>),
-            text: blockedText,
-            content: [{ type: 'text' as const, text: blockedText }],
-          } as unknown as typeof result;
-          return replaced;
-        }
-      }
-
-      return syncGenerateResultTextAfterGuardrails(
-        result,
-        resultTextBeforeGuardrails,
-      );
-    },
-
-    wrapStream: async ({
-      doStream,
-      params,
-      model,
-    }: {
-      doGenerate: () => PromiseLike<LanguageModelV4GenerateResult>;
-      doStream: () => PromiseLike<LanguageModelV4StreamResult>;
-      params: LanguageModelV4CallOptions;
-      model: LanguageModelV4;
-    }) => {
-      const streamResult = await doStream();
-
-      if (streamMode === 'buffer') {
-        // Buffer mode: evaluate at the end
-        let accumulatedText = '';
-        let streamUsage: LanguageModelV4Usage | undefined;
-        let streamFinishReason: LanguageModelV4FinishReason | undefined;
-        const blockedChunks: LanguageModelV4StreamPart[] = [];
-
-        const transformStream = new TransformStream<
-          LanguageModelV4StreamPart,
-          LanguageModelV4StreamPart
-        >({
-          transform(chunk: LanguageModelV4StreamPart) {
-            if (chunk.type === 'text-delta') {
-              const anyChunk = chunk as {
-                type: string;
-                delta?: string;
-                textDelta?: string;
-              };
-              accumulatedText += anyChunk.delta ?? anyChunk.textDelta ?? '';
-            }
-            // Capture usage and finishReason from finish chunk
-            else if (chunk.type === 'finish') {
-              streamUsage = chunk.usage;
-              streamFinishReason = chunk.finishReason;
-            }
-            blockedChunks.push(chunk);
-          },
-          async flush(controller) {
-            const baseContext = normalizeGuardrailContext(params);
-
-            // Create new context with request context to avoid mutating cached context
-            const guardrailContext = context
-              ? { ...baseContext, requestContext: context }
-              : baseContext;
-
-            // Build result with usage data so guardrails like tokenUsageLimit work
-            const streamedResult = {
-              text: accumulatedText,
-              content: [{ type: 'text', text: accumulatedText }],
-              usage: streamUsage,
-              finishReason: streamFinishReason,
-            };
-            const streamedTextBeforeGuardrails =
-              snapshotGenerateResultText(streamedResult);
-
-            const outputContext: OutputGuardrailContext = {
-              input: guardrailContext,
-              result: streamedResult as unknown as AIResult,
-            };
-            const startTime = Date.now();
-            const outputResults = await executeOutputGuardrails<M>(
-              outputGuardrails,
-              outputContext,
-              {
-                ...executionOptions,
-                accumulatedText,
-              },
-            );
-            const executionSummary = createExecutionSummary<M>(
-              outputResults,
-              startTime,
-            );
-
-            if (executionSummary.blockedResults.length > 0) {
-              // Get blocked guardrail objects for retry config resolution
-              const blockedGuardrailObjects = executionSummary.blockedResults
-                .map((r: GuardrailResult) =>
-                  outputGuardrails.find(
-                    (g) =>
-                      g.name ===
-                      (r.context?.guardrailName ??
-                        (r.info as Record<string, unknown> | undefined)
-                          ?.guardrailName),
-                  ),
-                )
-                .filter((g): g is OutputGuardrail<M> => g !== undefined);
-
-              // Resolve effective retry config (withGuardrails level takes precedence)
-              const effectiveRetry = resolveRetryConfig(
-                retry,
-                blockedGuardrailObjects,
-              );
-
-              // Auto-retry (buffer mode only) - inline retry logic
-              if (
-                effectiveRetry.maxRetries > 0 &&
-                (retry?.onlyWhen ? retry.onlyWhen(executionSummary) : true)
-              ) {
-                const maxRetries = effectiveRetry.maxRetries;
-                let lastParams = params;
-                let lastResult: AIResult | { text: string } = {
-                  text: accumulatedText,
-                };
-
-                for (let attempt = 1; attempt <= maxRetries; attempt++) {
-                  const wait =
-                    typeof effectiveRetry.backoffMs === 'function'
-                      ? effectiveRetry.backoffMs(attempt)
-                      : (effectiveRetry.backoffMs ?? 0);
-                  if (wait && wait > 0) {
-                    await new Promise((r) => setTimeout(r, wait));
-                  }
-
-                  // Use provided buildRetryParams or create default
-                  const buildRetryParams =
-                    retry?.buildRetryParams ??
-                    createDefaultBuildRetryParams({
-                      outputGuardrails,
-                      multipleBlockedStrategy:
-                        retry?.multipleBlockedStrategy ?? 'highest-severity',
-                      attempt,
-                      maxRetries,
-                    });
-
-                  const nextParams = buildRetryParams({
-                    summary: executionSummary,
-                    originalParams: params,
-                    lastParams,
-                    lastResult: lastResult as AIResult,
-                  });
-
-                  const retryResult = (await model.doGenerate(
-                    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-                    nextParams as any,
-                  )) as unknown as AIResult;
-
-                  const retryContext: OutputGuardrailContext = {
-                    input: normalizeGuardrailContext(nextParams),
-                    result: retryResult,
-                  };
-                  const retryStart = Date.now();
-                  const retryResults = await executeOutputGuardrails<M>(
-                    outputGuardrails,
-                    retryContext,
-                    executionOptions,
-                  );
-                  const retrySummary = createExecutionSummary<M>(
-                    retryResults,
-                    retryStart,
-                  );
-
-                  if (retrySummary.blockedResults.length === 0) {
-                    // Emit the repaired text as a single delta and finish
-                    const { text: repairedText } = extractContent(
-                      retryResult as AIResult,
-                    );
-                    controller.enqueue({
-                      type: 'text-delta',
-                      id: '1',
-                      delta: repairedText,
-                    });
-                    controller.enqueue({
-                      type: 'finish',
-                      finishReason: finishReasonStop,
-                      usage: emptyV4Usage,
-                    });
-                    return;
-                  }
-                  lastParams = nextParams;
-                  lastResult = retryResult;
-                }
-              }
-
-              if (onOutputBlocked) {
-                onOutputBlocked(
-                  executionSummary,
-                  guardrailContext,
-                  streamedResult,
-                );
-              }
-              if (throwOnBlocked) {
-                controller.error(
-                  new Error(
-                    `Output guardrails blocked response: ${executionSummary.blockedResults.map((r) => r.message).join(', ')}`,
-                  ),
-                );
-                return;
-              }
-              if (replaceOnBlocked) {
-                const blockedMessage = executionSummary.blockedResults
-                  .map((r) => r.message)
-                  .join(', ');
-                controller.enqueue({
-                  type: 'text-delta',
-                  id: '1',
-                  delta: `[Output blocked: ${blockedMessage}]`,
-                });
-                controller.enqueue({
-                  type: 'finish',
-                  finishReason: finishReasonOther,
-                  usage: emptyV4Usage,
-                });
-              } else {
-                for (const chunk of blockedChunks) {
-                  controller.enqueue(chunk);
-                }
-              }
-            } else {
-              syncGenerateResultTextAfterGuardrails(
-                streamedResult,
-                streamedTextBeforeGuardrails,
-              );
-              const finalText =
-                typeof streamedResult.text === 'string'
-                  ? streamedResult.text
-                  : accumulatedText;
-
-              if (finalText === accumulatedText) {
-                for (const chunk of blockedChunks) {
-                  controller.enqueue(chunk);
-                }
-              } else {
-                controller.enqueue({
-                  type: 'text-delta',
-                  id: '1',
-                  delta: finalText,
-                });
-                controller.enqueue({
-                  type: 'finish',
-                  finishReason: streamFinishReason ?? finishReasonStop,
-                  usage: streamUsage ?? emptyV4Usage,
-                });
-              }
-            }
-          },
-        });
-
-        return {
-          stream: streamResult.stream.pipeThrough(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            transformStream as any,
-          ),
-        };
-      }
-
-      // Progressive mode: evaluate on the fly with early termination support
-      let accumulatedText = '';
-      let blocked = false;
-      let chunkIndex = 0;
-      const streamViolationHistory: Array<{
-        chunkIndex: number;
-        summary: GuardrailExecutionSummary<M>;
-      }> = [];
-
-      const transformStream = new TransformStream<
-        LanguageModelV4StreamPart,
-        LanguageModelV4StreamPart
-      >({
-        async transform(chunk: LanguageModelV4StreamPart, controller) {
-          if (blocked) {
-            return;
-          }
-          if (chunk.type === 'text-delta') {
-            const anyChunk = chunk as {
-              type: string;
-              delta?: string;
-              textDelta?: string;
-            };
-            accumulatedText += anyChunk.delta ?? anyChunk.textDelta ?? '';
-            chunkIndex++;
-
-            const baseContext = normalizeGuardrailContext(params);
-
-            // Create new context with request context to avoid mutating cached context
-            const guardrailContext = context
-              ? { ...baseContext, requestContext: context }
-              : baseContext;
-
-            const outputContext: OutputGuardrailContext = {
-              input: guardrailContext,
-              result: { text: accumulatedText } as AIResult,
-            };
-            const startTime = Date.now();
-            const outputResults = await executeOutputGuardrails<M>(
-              outputGuardrails,
-              outputContext,
-              {
-                ...executionOptions,
-                accumulatedText,
-              },
-            );
-            const executionSummary = createExecutionSummary<M>(
-              outputResults,
-              startTime,
-            );
-
-            if (executionSummary.blockedResults.length > 0) {
-              // Track violation for early termination logic
-              streamViolationHistory.push({
-                chunkIndex,
-                summary: executionSummary,
-              });
-
-              // Check if we should stop early based on violation pattern
-              const shouldStopEarly =
-                stopOnGuardrailViolation &&
-                checkStreamStopCondition(
-                  stopOnGuardrailViolation,
-                  streamViolationHistory,
-                );
-
-              if (shouldStopEarly) {
-                blocked = true;
-              }
-
-              // Only block if we hit the stop condition or it's the first violation
-              if (blocked) {
-                if (onOutputBlocked) {
-                  onOutputBlocked(executionSummary, guardrailContext, {
-                    text: accumulatedText,
-                  });
-                }
-                if (throwOnBlocked) {
-                  controller.error(
-                    new Error(
-                      `Output guardrails blocked response: ${executionSummary.blockedResults.map((r) => r.message).join(', ')}`,
-                    ),
-                  );
-                  return;
-                }
-                if (replaceOnBlocked) {
-                  const blockedMessage = executionSummary.blockedResults
-                    .map((r) => r.message)
-                    .join(', ');
-                  controller.enqueue({
-                    type: 'text-delta',
-                    id: '1',
-                    delta: `[Output blocked: ${blockedMessage}]`,
-                  });
-                  controller.enqueue({
-                    type: 'finish',
-                    finishReason: finishReasonOther,
-                    usage: emptyV4Usage,
-                  });
-                  return;
-                }
-                // fall through: not replacing, still emit current chunk
-              }
-            }
-            controller.enqueue(chunk);
-          } else {
-            controller.enqueue(chunk);
-          }
-        },
-      });
-
-      return {
-        stream: streamResult.stream.pipeThrough(
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          transformStream as any,
-        ),
-      };
-    },
-  };
+  M extends GuardrailMetadata = GuardrailMetadata,
+>({
+  onOutputBlocked,
+  ...config
+}: OutputGuardrailsMiddlewareConfig<M>): LanguageModelV4Middleware {
+  return createOutputMiddleware({
+    ...config,
+    onBlocked: ({ summary, context, result }) =>
+      onOutputBlocked?.(summary, context, result),
+  });
 }

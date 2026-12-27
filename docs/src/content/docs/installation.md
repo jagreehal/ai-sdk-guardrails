@@ -7,7 +7,7 @@ description: How to install and setup AI SDK Guardrails
 
 - Node.js 22+ (recommended) or Bun
 - TypeScript 5.0+ (recommended)
-- Vercel AI SDK 7.0+
+- Vercel AI SDK 7.0.163+
 
 ## Package Installation
 
@@ -35,7 +35,7 @@ AI SDK Guardrails requires the Vercel AI SDK:
 npm install ai@^7
 ```
 
-Using AI SDK 6? Stay on `ai-sdk-guardrails@5.x`. Version 6 of this library targets AI SDK 7.
+Using AI SDK 6? Stay on `ai-sdk-guardrails@5.x`. Versions 6 and 7 of this library target AI SDK 7.
 
 You'll also need at least one AI provider:
 
@@ -112,7 +112,7 @@ AI SDK Guardrails works seamlessly with Next.js:
 // app/api/chat/route.ts
 import { withGuardrails, piiDetector } from 'ai-sdk-guardrails';
 import { openai } from '@ai-sdk/openai';
-import { streamText } from 'ai';
+import { convertToModelMessages, streamText, type UIMessage } from 'ai';
 
 const model = withGuardrails({
   model: openai('gpt-4o'),
@@ -120,14 +120,14 @@ const model = withGuardrails({
 });
 
 export async function POST(req: Request) {
-  const { messages } = await req.json();
+  const { messages } = (await req.json()) as { messages: UIMessage[] };
 
-  const result = await streamText({
+  const result = streamText({
     model,
-    messages,
+    messages: await convertToModelMessages(messages),
   });
 
-  return result.toDataStreamResponse();
+  return result.toUIMessageStreamResponse();
 }
 ```
 

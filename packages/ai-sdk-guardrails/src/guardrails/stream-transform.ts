@@ -5,31 +5,80 @@
  * Enables real-time content filtering, redaction, and modification during streaming.
  */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-/* eslint-disable @typescript-eslint/no-unused-vars */
-/* eslint-disable unicorn/switch-case-braces */
-/* eslint-disable unicorn/no-useless-switch-case */
-/* eslint-disable unicorn/prefer-ternary */
-/* eslint-disable no-case-declarations */
-
-import type { ToolSet } from 'ai';
+import type { StreamTextTransform, TextStreamPart, ToolSet } from 'ai';
 import type {
+  AIResult,
   OutputGuardrail,
   GuardrailResult,
   RequestContext,
 } from '../types';
 
+export type { StreamTextTransform } from 'ai';
+
 /**
- * Stream part type (simplified for transform context)
+ * Parts a transform must emit after calling `stopStream()`: the SDK drops the
+ * rest of the source stream, so without a closing `finish-step` / `finish`
+ * `streamText` rejects with "No output generated". Closes the open text block
+ * when `textId` is given.
  */
-export interface StreamPart {
-  type: string;
-  id?: string;
-  text?: string;
-  delta?: string;
-  textDelta?: string;
-  [key: string]: unknown;
+export function guardrailStopParts<TOOLS extends ToolSet>(
+  textId?: string,
+): Array<TextStreamPart<TOOLS>> {
+  // Usage and response metadata of the cut-off step are unknown, so they stay empty.
+  const usage = {
+    inputTokens: undefined,
+    inputTokenDetails: {
+      noCacheTokens: undefined,
+      cacheReadTokens: undefined,
+      cacheWriteTokens: undefined,
+    },
+    outputTokens: undefined,
+    outputTokenDetails: { textTokens: undefined, reasoningTokens: undefined },
+    totalTokens: undefined,
+  };
+
+  const performance = {
+    effectiveOutputTokensPerSecond: 0,
+    outputTokensPerSecond: undefined,
+    inputTokensPerSecond: undefined,
+    effectiveTotalTokensPerSecond: 0,
+    stepTimeMs: 0,
+    responseTimeMs: 0,
+    toolExecutionMs: {},
+    timeToFirstOutputMs: undefined,
+  };
+
+  return [
+    ...(textId === undefined
+      ? []
+      : [{ type: 'text-end' as const, id: textId }]),
+    {
+      type: 'finish-step',
+      finishReason: 'content-filter',
+      rawFinishReason: undefined,
+      providerMetadata: undefined,
+      usage,
+      performance,
+      response: {
+        id: 'guardrail-stop',
+        modelId: 'unknown',
+        timestamp: new Date(),
+      },
+    },
+    {
+      type: 'finish',
+      finishReason: 'content-filter',
+      rawFinishReason: undefined,
+      totalUsage: usage,
+    },
+  ];
 }
+
+/** The `text-delta` stream part a violation was found in. */
+export type TextDeltaPart = Extract<
+  TextStreamPart<ToolSet>,
+  { type: 'text-delta' }
+>;
 
 /**
  * Violation handler result
@@ -47,7 +96,7 @@ export interface ViolationHandlerResult {
  * Violation handler function type
  */
 export type ViolationHandler = (
-  chunk: StreamPart,
+  chunk: TextDeltaPart,
   violation: GuardrailResult,
   context: StreamTransformContext,
 ) => ViolationHandlerResult | Promise<ViolationHandlerResult>;
@@ -61,7 +110,7 @@ export interface StreamTransformContext {
   /** Number of chunks processed */
   chunkCount: number;
   /** Violations encountered so far */
-  violations: GuardrailResult[];
+  violations: Array<GuardrailResult>;
   /** Request context */
   requestContext?: RequestContext;
 }
@@ -79,7 +128,10 @@ export interface GuardrailTransformOptions {
    * - function: Custom handler for full control
    */
   onViolation?: 'stop' | 'drop' | 'redact' | 'replace' | ViolationHandler;
-  /** Patterns to redact when onViolation is 'redact' */
+  /**
+   * Patterns to redact inside each chunk. Use `createPIIRedactionTransform` for
+   * values that a provider may split across chunks.
+   */
   redactPatterns?: Array<RegExp | string>;
   /** Text to use for redaction (default: '[REDACTED]') */
   redactionText?: string;
@@ -87,26 +139,21 @@ export interface GuardrailTransformOptions {
   replacementText?: string;
   /** Minimum characters to accumulate before checking guardrails */
   minCharsBeforeCheck?: number;
-  /** Check frequency (every N chunks) to reduce overhead */
+  /** Check every N chunks. Text after the last check passes unchecked. Default 1 */
   checkEveryNChunks?: number;
   /** Request context to pass to guardrails */
   requestContext?: RequestContext;
   /** Callback when stream is stopped due to violation */
   onStreamStopped?: (
-    violations: GuardrailResult[],
+    violations: Array<GuardrailResult>,
     accumulatedText: string,
   ) => void;
   /** Callback for each violation (even if not stopping) */
-  onViolationDetected?: (violation: GuardrailResult, chunk: StreamPart) => void;
+  onViolationDetected?: (
+    violation: GuardrailResult,
+    chunk: TextDeltaPart,
+  ) => void;
 }
-
-/**
- * AI SDK StreamTextTransform type
- */
-export type StreamTextTransform<TOOLS extends ToolSet> = (options: {
-  tools: TOOLS;
-  stopStream: () => void;
-}) => TransformStream<StreamPart, StreamPart>;
 
 /**
  * Creates a guardrail-based stream transform for use with AI SDK's experimental_transform.
@@ -120,7 +167,7 @@ export type StreamTextTransform<TOOLS extends ToolSet> = (options: {
  *   model,
  *   prompt,
  *   experimental_transform: createGuardrailTransform(
- *     [toxicityFilter(), piiDetector()],
+ *     [toxicityFilter(), sensitiveDataFilter()],
  *     { onViolation: 'stop' }
  *   )
  * });
@@ -132,7 +179,7 @@ export type StreamTextTransform<TOOLS extends ToolSet> = (options: {
  *   model,
  *   prompt,
  *   experimental_transform: createGuardrailTransform(
- *     [piiDetector()],
+ *     [sensitiveDataFilter()],
  *     {
  *       onViolation: 'redact',
  *       redactPatterns: [
@@ -168,7 +215,7 @@ export type StreamTextTransform<TOOLS extends ToolSet> = (options: {
  * ```
  */
 export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
-  guardrails: OutputGuardrail[],
+  guardrails: Array<OutputGuardrail>,
   options: GuardrailTransformOptions = {},
 ): StreamTextTransform<TOOLS> {
   const {
@@ -186,7 +233,7 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
   return ({ stopStream }) => {
     let accumulatedText = '';
     let chunkCount = 0;
-    const violations: GuardrailResult[] = [];
+    const violations: Array<GuardrailResult> = [];
     let stopped = false;
 
     const context: StreamTransformContext = {
@@ -196,33 +243,30 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
       requestContext,
     };
 
-    return new TransformStream<StreamPart, StreamPart>({
+    return new TransformStream<TextStreamPart<TOOLS>, TextStreamPart<TOOLS>>({
       async transform(chunk, controller) {
         if (stopped) {
           return; // Don't process more chunks after stopping
         }
 
-        // Extract text from chunk
-        const chunkText = chunk.delta || chunk.textDelta || chunk.text || '';
-
-        if (chunk.type === 'text-delta' || chunk.type === 'text') {
+        if (chunk.type === 'text-delta') {
+          const chunkText = chunk.text;
           accumulatedText += chunkText;
           chunkCount++;
 
-          // Update context
           context.accumulatedText = accumulatedText;
           context.chunkCount = chunkCount;
           context.violations = violations;
 
-          // Check if we should run guardrails this chunk
           const shouldCheck =
             accumulatedText.length >= minCharsBeforeCheck &&
             chunkCount % checkEveryNChunks === 0;
 
           if (shouldCheck && guardrails.length > 0) {
-            // Run guardrails on accumulated text
             for (const guardrail of guardrails) {
-              if (guardrail.enabled === false) continue;
+              if (guardrail.enabled === false) {
+                continue;
+              }
 
               try {
                 const result = await guardrail.execute(
@@ -233,7 +277,9 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
                       system: '',
                       requestContext,
                     },
-                    result: { text: accumulatedText } as any,
+                    // SAFETY: mid-stream there is no SDK result yet; output
+                    // guardrails read the accumulated text from `result.text`.
+                    result: { text: accumulatedText } as AIResult,
                   },
                   accumulatedText,
                 );
@@ -246,7 +292,6 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
                     onViolationDetected(result, chunk);
                   }
 
-                  // Handle violation based on configured behavior
                   const handlerResult = await handleViolation(
                     chunk,
                     result,
@@ -263,15 +308,20 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
                     case 'stop':
                       stopped = true;
                       stopStream();
+
                       if (onStreamStopped) {
                         onStreamStopped(violations, accumulatedText);
                       }
-                      // Emit final message before stopping
+
                       controller.enqueue({
                         ...chunk,
-                        type: 'text-delta',
-                        delta: `\n[Stream stopped: ${handlerResult.reason || result.message}]`,
+                        text: `\n[Stream stopped: ${handlerResult.reason || result.message}]`,
                       });
+
+                      for (const part of guardrailStopParts<TOOLS>(chunk.id)) {
+                        controller.enqueue(part);
+                      }
+
                       return;
 
                     case 'drop':
@@ -279,17 +329,15 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
                       return;
 
                     case 'replace':
-                      // Replace chunk content
                       controller.enqueue({
                         ...chunk,
-                        delta: handlerResult.replacement || replacementText,
-                        textDelta: handlerResult.replacement || replacementText,
+                        text: handlerResult.replacement || replacementText,
                       });
+
                       return;
 
                     case 'pass':
                     default:
-                      // Continue with original chunk
                       break;
                   }
                 }
@@ -307,26 +355,16 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
               redactPatterns,
               redactionText,
             );
+
             if (redactedText !== chunkText) {
-              controller.enqueue({
-                ...chunk,
-                delta: redactedText,
-                textDelta: redactedText,
-              });
+              controller.enqueue({ ...chunk, text: redactedText });
+
               return;
             }
           }
         }
 
-        // Pass through chunk unchanged
         controller.enqueue(chunk);
-      },
-
-      flush(controller) {
-        // Final cleanup if needed
-        if (stopped && violations.length > 0) {
-          // Already handled in transform
-        }
       },
     });
   };
@@ -336,7 +374,7 @@ export function createGuardrailTransform<TOOLS extends ToolSet = ToolSet>(
  * Handles a violation based on configured behavior
  */
 async function handleViolation(
-  chunk: StreamPart,
+  chunk: TextDeltaPart,
   violation: GuardrailResult,
   context: StreamTransformContext,
   options: {
@@ -349,7 +387,7 @@ async function handleViolation(
   const { onViolation, redactPatterns, redactionText, replacementText } =
     options;
 
-  if (typeof onViolation === 'function') {
+  if (onViolation instanceof Function) {
     return onViolation(chunk, violation, context);
   }
 
@@ -361,8 +399,9 @@ async function handleViolation(
       return { action: 'drop', reason: violation.message };
 
     case 'redact':
-      const chunkText = chunk.delta || chunk.textDelta || '';
+      const chunkText = chunk.text;
       const redacted = applyRedaction(chunkText, redactPatterns, redactionText);
+
       if (redacted !== chunkText) {
         return {
           action: 'replace',
@@ -370,6 +409,7 @@ async function handleViolation(
           reason: 'Content redacted',
         };
       }
+
       return { action: 'pass' };
 
     case 'replace':
@@ -395,11 +435,10 @@ function applyRedaction(
   let result = text;
 
   for (const pattern of patterns) {
-    if (typeof pattern === 'string') {
-      result = result.split(pattern).join(redactionText);
-    } else {
-      result = result.replace(pattern, () => redactionText);
-    }
+    result =
+      pattern instanceof RegExp
+        ? result.replace(pattern, () => redactionText)
+        : result.split(pattern).join(redactionText);
   }
 
   return result;
@@ -416,7 +455,8 @@ export const PII_PATTERNS = {
   /** US Social Security Number */
   SSN: /\b\d{3}-\d{2}-\d{4}\b/g,
   /** Email addresses */
-  EMAIL: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b/g,
+  EMAIL:
+    /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
   /** Phone numbers (various formats) */
   PHONE: /\b(\+\d{1,2}\s?)?\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g,
   /** Credit card numbers */
@@ -427,29 +467,102 @@ export const PII_PATTERNS = {
   API_KEY: /\b(sk|pk|api)[_-]?[a-zA-Z0-9]{20,}\b/gi,
 };
 
+/** Longest value that can be split across deltas and still be redacted whole. */
+const REDACTION_WINDOW = 64;
+
+/** Characters a value can't start or end next to, so matching the rest alone gives the same result. */
+const BOUNDARY = /[^\w.%+@-]/gu;
+
+const spansOf = (text: string, pattern: RegExp) =>
+  Array.from(text.matchAll(pattern), ({ index, 0: match }) => ({
+    start: index,
+    end: index + match.length,
+  }));
+
+/** The last place up to `limit` to cut `text` without splitting a match. */
+function safeCut(
+  text: string,
+  patterns: Array<RegExp | string>,
+  limit: number,
+): number {
+  const matches = patterns.flatMap((pattern) =>
+    spansOf(
+      text,
+      pattern instanceof RegExp
+        ? new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`)
+        : new RegExp(
+            pattern.replaceAll(/[$()*+.?[\\\]^{|}]/g, String.raw`\$&`),
+            'g',
+          ),
+    ),
+  );
+
+  return (
+    spansOf(text, BOUNDARY)
+      .map(({ end }) => end)
+      .findLast(
+        (cut) =>
+          cut <= limit &&
+          !matches.some(({ start, end }) => start < cut && end > cut),
+      ) ?? 0
+  );
+}
+
 /**
- * Creates a PII redaction transform
+ * Creates a PII redaction transform. It holds back the last few characters of
+ * the text, so a value split across deltas is redacted whole.
  */
 export function createPIIRedactionTransform<TOOLS extends ToolSet = ToolSet>(
   options: {
     patterns?: Array<RegExp | string>;
     redactionText?: string;
-    requestContext?: RequestContext;
   } = {},
 ): StreamTextTransform<TOOLS> {
-  const patterns = options.patterns || [
+  const patterns = options.patterns ?? [
     PII_PATTERNS.SSN,
     PII_PATTERNS.EMAIL,
     PII_PATTERNS.PHONE,
     PII_PATTERNS.CREDIT_CARD,
   ];
 
-  return createGuardrailTransform<TOOLS>([], {
-    onViolation: 'redact', // No guardrails, just pattern redaction
-    redactPatterns: patterns,
-    redactionText: options.redactionText || '[REDACTED]',
-    requestContext: options.requestContext,
-  });
+  const redactionText = options.redactionText ?? '[REDACTED]';
+
+  return () => {
+    let held = '';
+
+    let last:
+      Extract<TextStreamPart<TOOLS>, { type: 'text-delta' }> | undefined;
+
+    return new TransformStream<TextStreamPart<TOOLS>, TextStreamPart<TOOLS>>({
+      transform(chunk, controller) {
+        const isText = chunk.type === 'text-delta';
+
+        if (isText) {
+          held += chunk.text;
+          last = chunk;
+        }
+
+        const cut = isText
+          ? safeCut(held, patterns, Math.max(held.length - REDACTION_WINDOW, 0))
+          : held.length;
+
+        if (last !== undefined && cut > 0) {
+          const text = applyRedaction(
+            held.slice(0, cut),
+            patterns,
+            redactionText,
+          );
+
+          controller.enqueue({ ...last, text });
+          held = held.slice(cut);
+        }
+
+        if (!isText) {
+          controller.enqueue(chunk);
+        }
+      },
+    });
+  };
 }
 
 /**
@@ -458,30 +571,25 @@ export function createPIIRedactionTransform<TOOLS extends ToolSet = ToolSet>(
 export function createContentFilterTransform<
   TOOLS extends ToolSet = ToolSet,
 >(options: {
-  blockedKeywords: string[];
+  blockedKeywords: Array<string>;
   caseSensitive?: boolean;
   onBlocked?: (keyword: string, text: string) => void;
   requestContext?: RequestContext;
 }): StreamTextTransform<TOOLS> {
-  const {
-    blockedKeywords,
-    caseSensitive = false,
-    onBlocked,
-    requestContext,
-  } = options;
+  const { blockedKeywords, caseSensitive = false, onBlocked } = options;
 
   return ({ stopStream }) => {
     let accumulatedText = '';
     let stopped = false;
 
-    return new TransformStream<StreamPart, StreamPart>({
+    return new TransformStream<TextStreamPart<TOOLS>, TextStreamPart<TOOLS>>({
       transform(chunk, controller) {
-        if (stopped) return;
+        if (stopped) {
+          return;
+        }
 
-        const chunkText = chunk.delta || chunk.textDelta || chunk.text || '';
-
-        if (chunk.type === 'text-delta' || chunk.type === 'text') {
-          accumulatedText += chunkText;
+        if (chunk.type === 'text-delta') {
+          accumulatedText += chunk.text;
 
           const textToCheck = caseSensitive
             ? accumulatedText
@@ -502,9 +610,13 @@ export function createContentFilterTransform<
 
               controller.enqueue({
                 ...chunk,
-                type: 'text-delta',
-                delta: `\n[Content blocked: prohibited content detected]`,
+                text: `\n[Content blocked: prohibited content detected]`,
               });
+
+              for (const part of guardrailStopParts<TOOLS>(chunk.id)) {
+                controller.enqueue(part);
+              }
+
               return;
             }
           }

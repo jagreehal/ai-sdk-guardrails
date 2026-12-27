@@ -1,0 +1,1305 @@
+{
+  "bench/detectors.ts": {
+    "typescript/no-deprecated": {
+      "count": 2
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 2
+    }
+  },
+  "bench/providers.test.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    },
+    "vitest/expect-expect": {
+      "count": 1
+    }
+  },
+  "bench/run.ts": {
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "unicorn/no-array-sort": {
+      "count": 1
+    }
+  },
+  "oxlint.config.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/adapters/spec-adapter.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 2
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 3
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 3
+    }
+  },
+  "src/advanced/index.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "src/agent-golden.test.ts": {
+    "curly": {
+      "count": 2
+    },
+    "typescript/array-type": {
+      "count": 1
+    }
+  },
+  "src/backoff.ts": {
+    "typescript/explicit-module-boundary-types": {
+      "count": 1
+    }
+  },
+  "src/core.test.ts": {
+    "anti-slop/no-elapsed-time-bound": {
+      "count": 2
+    },
+    "anti-slop/no-fixed-sleep": {
+      "count": 1
+    },
+    "no-promise-executor-return": {
+      "count": 1
+    },
+    "vitest/require-to-throw-message": {
+      "count": 1
+    }
+  },
+  "src/core.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 2
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-inferrable-types": {
+      "count": 3
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 5
+    },
+    "typescript/restrict-template-expressions": {
+      "count": 2
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 4
+    }
+  },
+  "src/enhanced-runtime.ts": {
+    "max-params": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 4
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 3
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 2
+    },
+    "typescript/require-await": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 6
+    },
+    "unicorn/prefer-top-level-await": {
+      "count": 2
+    }
+  },
+  "src/enhanced-types.ts": {
+    "typescript/no-redundant-type-constituents": {
+      "count": 1
+    }
+  },
+  "src/errors.test.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 2
+    }
+  },
+  "src/errors.ts": {
+    "max-params": {
+      "count": 2
+    },
+    "typescript/explicit-module-boundary-types": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    }
+  },
+  "src/governance/index.test.ts": {
+    "anti-slop/no-imported-type-inference": {
+      "count": 1
+    },
+    "curly": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "unicorn/consistent-function-scoping": {
+      "count": 1
+    },
+    "vitest/expect-expect": {
+      "count": 1
+    }
+  },
+  "src/governance/index.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 1
+    },
+    "typescript/no-unsafe-return": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 3
+    }
+  },
+  "src/governance/mappers.ts": {
+    "curly": {
+      "count": 2
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 2
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    }
+  },
+  "src/governance/peer.ts": {
+    "curly": {
+      "count": 2
+    },
+    "typescript/array-type": {
+      "count": 3
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/abort-controller.test.ts": {
+    "anti-slop/no-imported-type-inference": {
+      "count": 1
+    }
+  },
+  "src/guardrails/abort-controller.ts": {
+    "typescript/explicit-module-boundary-types": {
+      "count": 4
+    }
+  },
+  "src/guardrails/agent.test.ts": {
+    "anti-slop/no-imported-type-inference": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/agent.ts": {
+    "curly": {
+      "count": 2
+    },
+    "import/consistent-type-specifier-style": {
+      "count": 4
+    },
+    "typescript/no-import-type-side-effects": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 3
+    },
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    }
+  },
+  "src/guardrails/budget.test.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/budget.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "curly": {
+      "count": 3
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    }
+  },
+  "src/guardrails/classifier.test.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "unicorn/consistent-function-scoping": {
+      "count": 2
+    },
+    "vitest/require-to-throw-message": {
+      "count": 3
+    }
+  },
+  "src/guardrails/classifier.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 4
+    }
+  },
+  "src/guardrails/composition.ts": {
+    "no-console": {
+      "count": 1
+    },
+    "no-promise-executor-return": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 2
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 4
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    },
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    }
+  },
+  "src/guardrails/debug.ts": {
+    "complexity": {
+      "count": 2
+    },
+    "curly": {
+      "count": 2
+    },
+    "no-console": {
+      "count": 5
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 13
+    },
+    "typescript/explicit-module-boundary-types": {
+      "count": 3
+    },
+    "typescript/no-inferrable-types": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-assertion": {
+      "count": 1
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 1
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    },
+    "typescript/no-unsafe-call": {
+      "count": 1
+    },
+    "typescript/no-unsafe-member-access": {
+      "count": 1
+    },
+    "typescript/no-unsafe-return": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 5
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 2
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 5
+    }
+  },
+  "src/guardrails/enhanced-prompt-injection.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "curly": {
+      "count": 3
+    },
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    },
+    "object-shorthand": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 3
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 3
+    },
+    "typescript/require-await": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 3
+    }
+  },
+  "src/guardrails/eval-sandbox-smoke.test.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/evaluation-scope.test.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/evaluation-scope.ts": {
+    "typescript/array-type": {
+      "count": 8
+    }
+  },
+  "src/guardrails/finish-reason.ts": {
+    "typescript/array-type": {
+      "count": 1
+    }
+  },
+  "src/guardrails/generate-result-sync.ts": {
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    }
+  },
+  "src/guardrails/gradual-enforcement.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "no-console": {
+      "count": 6
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 3
+    },
+    "typescript/no-inferrable-types": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 5
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 7
+    },
+    "unicorn/numeric-separators-style": {
+      "count": 4
+    }
+  },
+  "src/guardrails/harden.ts": {
+    "typescript/array-type": {
+      "count": 2
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    }
+  },
+  "src/guardrails/high-entropy.test.ts": {
+    "anti-slop/no-imported-type-inference": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "src/guardrails/injection-evasion.test.ts": {
+    "anti-slop/no-imported-type-inference": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "src/guardrails/injection-signals.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "typescript/no-misused-spread": {
+      "count": 3
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 4
+    }
+  },
+  "src/guardrails/input.test.ts": {
+    "typescript/prefer-nullish-coalescing": {
+      "count": 5
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 4
+    }
+  },
+  "src/guardrails/input.ts": {
+    "complexity": {
+      "count": 2
+    },
+    "max-depth": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/no-base-to-string": {
+      "count": 7
+    },
+    "typescript/no-inferrable-types": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 5
+    },
+    "typescript/no-unnecessary-type-conversion": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 16
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 19
+    }
+  },
+  "src/guardrails/intent-injection.test.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  },
+  "src/guardrails/internal-guards.test.ts": {
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    }
+  },
+  "src/guardrails/internal.ts": {
+    "max-params": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 2
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 2
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 2
+    },
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    }
+  },
+  "src/guardrails/mcp-core.test.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/mcp-security.test.ts": {
+    "typescript/no-deprecated": {
+      "count": 2
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/mcp-security.ts": {
+    "complexity": {
+      "count": 3
+    },
+    "curly": {
+      "count": 8
+    },
+    "max-depth": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "object-shorthand": {
+      "count": 5
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 3
+    },
+    "typescript/array-type": {
+      "count": 10
+    },
+    "typescript/no-inferrable-types": {
+      "count": 2
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 1
+    },
+    "typescript/require-await": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    }
+  },
+  "src/guardrails/mcp-tool-scan.ts": {
+    "complexity": {
+      "count": 3
+    },
+    "max-params": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 1
+    },
+    "typescript/no-unsafe-call": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    },
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    }
+  },
+  "src/guardrails/middleware-factories.ts": {
+    "complexity": {
+      "count": 1
+    }
+  },
+  "src/guardrails/middleware.ts": {
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    }
+  },
+  "src/guardrails/normalization.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "curly": {
+      "count": 8
+    }
+  },
+  "src/guardrails/observability.test.ts": {
+    "anti-slop/no-exposed-mutable-field": {
+      "count": 1
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    }
+  },
+  "src/guardrails/observability.ts": {
+    "complexity": {
+      "count": 2
+    },
+    "curly": {
+      "count": 2
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 12
+    },
+    "typescript/explicit-module-boundary-types": {
+      "count": 1
+    },
+    "typescript/no-misused-promises": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 5
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 6
+    },
+    "unicorn/consistent-function-scoping": {
+      "count": 1
+    },
+    "unicorn/no-array-sort": {
+      "count": 1
+    },
+    "unicorn/numeric-separators-style": {
+      "count": 1
+    },
+    "unicorn/prefer-at": {
+      "count": 1
+    }
+  },
+  "src/guardrails/on-user-turn.ts": {
+    "import/no-duplicates": {
+      "count": 1
+    }
+  },
+  "src/guardrails/otel.test.ts": {
+    "anti-slop/no-imported-type-inference": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 1
+    }
+  },
+  "src/guardrails/otel.ts": {
+    "curly": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 2
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/output.test.ts": {
+    "typescript/no-deprecated": {
+      "count": 6
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/output.ts": {
+    "complexity": {
+      "count": 6
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    },
+    "typescript/no-inferrable-types": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-type-parameters": {
+      "count": 5
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 3
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 11
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 46
+    }
+  },
+  "src/guardrails/packs.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 5
+    },
+    "typescript/array-type": {
+      "count": 2
+    }
+  },
+  "src/guardrails/plan-risk-session.ts": {
+    "curly": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 5
+    }
+  },
+  "src/guardrails/plan-risk.test.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "unicorn/consistent-function-scoping": {
+      "count": 2
+    }
+  },
+  "src/guardrails/plan-risk.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "curly": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 4
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    }
+  },
+  "src/guardrails/prepare-step.test.ts": {
+    "typescript/array-type": {
+      "count": 9
+    }
+  },
+  "src/guardrails/prepare-step.ts": {
+    "typescript/array-type": {
+      "count": 5
+    }
+  },
+  "src/guardrails/prompt-defense.test.ts": {
+    "vitest/require-to-throw-message": {
+      "count": 1
+    }
+  },
+  "src/guardrails/prompt-defense.ts": {
+    "curly": {
+      "count": 2
+    },
+    "no-nested-ternary": {
+      "count": 2
+    },
+    "typescript/array-type": {
+      "count": 5
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    }
+  },
+  "src/guardrails/prompt-leak.test.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/prompt-leak.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "curly": {
+      "count": 2
+    },
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 9
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    },
+    "unicorn/prefer-string-replace-all": {
+      "count": 1
+    }
+  },
+  "src/guardrails/retry-after.test.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/retry-helpers.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 3
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    }
+  },
+  "src/guardrails/stop-conditions.test.ts": {
+    "curly": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    },
+    "typescript/no-inferrable-types": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 2
+    }
+  },
+  "src/guardrails/stop-conditions.ts": {
+    "curly": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 10
+    },
+    "typescript/explicit-module-boundary-types": {
+      "count": 1
+    },
+    "typescript/no-inferrable-types": {
+      "count": 2
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 2
+    }
+  },
+  "src/guardrails/stream-transform.test.ts": {
+    "typescript/array-type": {
+      "count": 2
+    },
+    "typescript/prefer-includes": {
+      "count": 1
+    }
+  },
+  "src/guardrails/stream-transform.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "max-depth": {
+      "count": 5
+    },
+    "max-params": {
+      "count": 1
+    },
+    "no-case-declarations": {
+      "count": 2
+    },
+    "no-console": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 2
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    },
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    },
+    "unicorn/no-useless-switch-case": {
+      "count": 1
+    }
+  },
+  "src/guardrails/streaming.test.ts": {
+    "curly": {
+      "count": 7
+    },
+    "typescript/array-type": {
+      "count": 8
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    }
+  },
+  "src/guardrails/streaming.ts": {
+    "no-console": {
+      "count": 1
+    }
+  },
+  "src/guardrails/token-control.test.ts": {
+    "curly": {
+      "count": 7
+    },
+    "typescript/array-type": {
+      "count": 4
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    }
+  },
+  "src/guardrails/tool-abortion.test.ts": {
+    "no-promise-executor-return": {
+      "count": 2
+    },
+    "typescript/array-type": {
+      "count": 9
+    },
+    "typescript/no-base-to-string": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "vitest/require-to-throw-message": {
+      "count": 1
+    }
+  },
+  "src/guardrails/tool-abortion.ts": {
+    "complexity": {
+      "count": 2
+    },
+    "curly": {
+      "count": 3
+    },
+    "typescript/array-type": {
+      "count": 5
+    },
+    "typescript/await-thenable": {
+      "count": 2
+    },
+    "typescript/no-misused-promises": {
+      "count": 3
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 3
+    },
+    "typescript/only-throw-error": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    }
+  },
+  "src/guardrails/tool-approval.test.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 3
+    }
+  },
+  "src/guardrails/tool-approval.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "curly": {
+      "count": 1
+    },
+    "import/consistent-type-specifier-style": {
+      "count": 1
+    },
+    "no-nested-ternary": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 2
+    }
+  },
+  "src/guardrails/tool-egress-scan.test.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/tool-egress-scan.ts": {
+    "complexity": {
+      "count": 2
+    },
+    "curly": {
+      "count": 3
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 2
+    },
+    "typescript/array-type": {
+      "count": 12
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 1
+    },
+    "unicorn/prefer-top-level-await": {
+      "count": 2
+    }
+  },
+  "src/guardrails/tool-parameters.ts": {
+    "complexity": {
+      "count": 1
+    },
+    "max-params": {
+      "count": 1
+    },
+    "sonarjs/cognitive-complexity": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 14
+    },
+    "typescript/no-non-null-assertion": {
+      "count": 1
+    },
+    "typescript/no-unsafe-argument": {
+      "count": 2
+    },
+    "typescript/no-unsafe-assignment": {
+      "count": 1
+    },
+    "typescript/no-unsafe-return": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/prefer-nullish-coalescing": {
+      "count": 15
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 11
+    }
+  },
+  "src/guardrails/tools.test.ts": {
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/guardrails/tools.ts": {
+    "max-params": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 2
+    },
+    "unicorn/no-instanceof-builtins": {
+      "count": 1
+    },
+    "unicorn/prefer-top-level-await": {
+      "count": 1
+    }
+  },
+  "src/guardrails/toxicity-signals.ts": {
+    "curly": {
+      "count": 1
+    },
+    "typescript/array-type": {
+      "count": 3
+    }
+  },
+  "src/input-output-integration.test.ts": {
+    "anti-slop/no-elapsed-time-bound": {
+      "count": 2
+    },
+    "anti-slop/no-fixed-sleep": {
+      "count": 5
+    },
+    "no-promise-executor-return": {
+      "count": 5
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 5
+    }
+  },
+  "src/middleware.test.ts": {
+    "anti-slop/no-elapsed-time-bound": {
+      "count": 1
+    },
+    "anti-slop/no-fixed-sleep": {
+      "count": 1
+    },
+    "anti-slop/no-imported-type-inference": {
+      "count": 3
+    },
+    "import/no-duplicates": {
+      "count": 1
+    },
+    "no-promise-executor-return": {
+      "count": 1
+    },
+    "typescript/no-floating-promises": {
+      "count": 1
+    },
+    "typescript/no-unnecessary-condition": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    },
+    "typescript/strict-boolean-expressions": {
+      "count": 3
+    },
+    "unicorn/consistent-function-scoping": {
+      "count": 1
+    },
+    "vitest/require-to-throw-message": {
+      "count": 1
+    }
+  },
+  "src/openai-guardrails.test.ts": {
+    "max-params": {
+      "count": 1
+    },
+    "vitest/require-to-throw-message": {
+      "count": 1
+    }
+  },
+  "src/registry.ts": {
+    "max-params": {
+      "count": 1
+    },
+    "typescript/no-inferrable-types": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 2
+    }
+  },
+  "src/spec.ts": {
+    "max-params": {
+      "count": 1
+    },
+    "typescript/no-unsafe-type-assertion": {
+      "count": 1
+    }
+  },
+  "src/type-compat.test.ts": {
+    "import/consistent-type-specifier-style": {
+      "count": 2
+    },
+    "typescript/no-deprecated": {
+      "count": 1
+    },
+    "typescript/no-meaningless-void-operator": {
+      "count": 1
+    }
+  },
+  "tsup.config.ts": {
+    "typescript/no-deprecated": {
+      "count": 1
+    }
+  }
+}

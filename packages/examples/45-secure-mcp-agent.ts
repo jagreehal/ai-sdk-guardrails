@@ -174,7 +174,7 @@ const secureAgent = new ToolLoopAgent({
         allowLocalhost: false,
         parameterRules: {
           database_query: {
-            deniedParams: ['DROP', 'DELETE', 'TRUNCATE'],
+            allowedParams: ['query'],
             maxParamLength: 500,
           },
           api_call: {

@@ -10,6 +10,7 @@ import { generateText } from 'ai';
 import { model } from './model';
 import {
   loadPipelineConfig,
+  runPipeline,
   runStageGuardrails,
   checkPlainText,
 } from 'ai-sdk-guardrails/config';
@@ -53,7 +54,8 @@ const openAIConfig: PipelineConfig = {
       {
         name: 'URL Filter',
         config: {
-          require_tld: true,
+          url_allow_list: ['example.com'],
+          allowed_schemes: ['https'],
         },
       },
       {
@@ -100,7 +102,7 @@ async function exampleWithOpenAIConfig() {
       'Triggered:',
       inputResult.results
         .filter((r) => r.tripwireTriggered)
-        .map((r) => r.info.guardrail_name),
+        .map((r) => r.info?.guardrailName),
     );
   } else {
     console.log('✅ Input passed guardrails');
@@ -121,7 +123,7 @@ async function exampleWithOpenAIConfig() {
       'Triggered:',
       outputResult.results
         .filter((r) => r.tripwireTriggered)
-        .map((r) => r.info.guardrail_name),
+        .map((r) => r.info?.guardrailName),
     );
   } else {
     console.log('✅ Output passed guardrails');
@@ -150,6 +152,20 @@ async function exampleWithOpenAIConfig() {
   console.log(
     'Guardrails:',
     loadedConfig.input?.guardrails.map((g) => g.name).join(', '),
+  );
+  console.log();
+
+  // Example 5: Run the whole pipeline around a model call
+  console.log('5. Whole pipeline:');
+  const { blockedBy, input, response } = await runPipeline({
+    input: 'Write a one-line greeting for john@example.com',
+    pipeline: config,
+    generate: (prompt) => generateText({ model, prompt }),
+    context: { llm: model },
+  });
+  console.log('Sent to the model:', input);
+  console.log(
+    blockedBy ? `❌ Blocked by ${blockedBy}` : `✅ ${response?.text}`,
   );
 }
 

@@ -71,7 +71,9 @@ const allowlistGuardrail = defineInputGuardrail({
   description: 'Only allow approved users',
   execute: async (params) => {
     const { prompt } = extractTextContent(params);
-    const userId = params.requestContext?.userId; // From request context
+    // Request context set through the middleware's `context` option
+    const userId =
+      'requestContext' in params ? params.requestContext?.userId : undefined;
 
     // Check database
     const isAllowed = await db.users.isAllowed(userId);
@@ -163,8 +165,8 @@ const streamingGuardrail = defineOutputGuardrail({
   description: 'Check accumulated text during streaming',
   execute: async ({ result }, accumulatedText) => {
     // In progressive mode, accumulatedText contains all text seen so far
-    // In buffer mode or non-streaming, accumulatedText is undefined
-    const text = accumulatedText ?? result.text ?? '';
+    // In buffer mode it is the full text; without streaming it is undefined
+    const text = accumulatedText ?? extractContent(result).text;
 
     // Check the accumulated text
     if (text.length > 1000) {
@@ -180,7 +182,21 @@ const streamingGuardrail = defineOutputGuardrail({
 });
 ```
 
-The `accumulatedText` parameter is automatically provided by the middleware when using progressive streaming mode (`streamMode: 'progressive'`).
+### Cancel requests and mask text
+
+Your guardrail receives a `signal` that aborts when it times out or the caller cancels. Pass it to any request you make. An input guardrail can also return new text for each message through `rewriteText`; the model and the later guardrails see the result:
+
+```ts
+const maskCodenames = defineInputGuardrail({
+  name: 'mask-codenames',
+  execute: async (_context, { signal } = {}) => {
+    const policy = await fetch('https://policy.example.com', { signal });
+
+    return { tripwireTriggered: !policy.ok, message: 'Policy check failed' };
+  },
+  rewriteText: async (text) => text.replaceAll('Falcon', '<PROJECT>'),
+});
+```
 
 ### LLM-as-Judge Pattern
 
@@ -329,6 +345,8 @@ const goodGuardrail = defineInputGuardrail({
 - **`low`**: Minor issues, informational
 
 ### 3. Include Metadata
+
+<!-- snippet:skip: fragment of an execute() body -->
 
 ```ts
 return {
